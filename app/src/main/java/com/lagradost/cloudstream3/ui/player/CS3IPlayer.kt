@@ -101,6 +101,7 @@ import com.lagradost.cloudstream3.utils.AppContextUtils.setDefaultFocus
 import com.lagradost.cloudstream3.utils.CLEARKEY_DRM_UUID
 import com.lagradost.cloudstream3.utils.Coroutines.ioSafe
 import com.lagradost.cloudstream3.utils.Coroutines.runOnMainThread
+import com.lagradost.cloudstream3.utils.DataStoreHelper
 import com.lagradost.cloudstream3.utils.DataStoreHelper.currentAccount
 import com.lagradost.cloudstream3.utils.DrmExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLink
@@ -140,6 +141,8 @@ const val toleranceAfterUs = 300_000L
 @OptIn(UnstableApi::class)
 class CS3IPlayer : IPlayer {
     private var playerListener: Player.Listener? = null
+    private var unlimitedPrefetchSession: UnlimitedVideoCacheManager.UnlimitedPrefetchSession? = null
+    private var activeUnlimitedCacheFactory: CacheDataSource.Factory? = null
     private var isPlaying = false
     private var exoPlayer: ExoPlayer? = null
         set(value) {
@@ -603,6 +606,9 @@ class CS3IPlayer : IPlayer {
     private fun releasePlayer(saveTime: Boolean = true) {
         Log.i(TAG, "releasePlayer")
         eventLooperIndex += 1
+        unlimitedPrefetchSession?.stop()
+        unlimitedPrefetchSession = null
+        activeUnlimitedCacheFactory = null
         if (saveTime)
             updatedTime()
 
@@ -1291,12 +1297,17 @@ class CS3IPlayer : IPlayer {
                             }
                         )
                         .setBackBuffer(
-                            30000,
+                            if (DataStoreHelper.unlimitedMode) 60000 else 30000,
                             true
                         )
                         .setBufferDurationsMs(
                             DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
-                            if (videoBufferMs <= 0) {
+                            if (DataStoreHelper.unlimitedMode) {
+                                maxOf(
+                                    if (videoBufferMs <= 0) DefaultLoadControl.DEFAULT_MAX_BUFFER_MS else videoBufferMs.toInt(),
+                                    120_000
+                                )
+                            } else if (videoBufferMs <= 0) {
                                 DefaultLoadControl.DEFAULT_MAX_BUFFER_MS
                             } else {
                                 videoBufferMs.toInt()
@@ -1312,8 +1323,24 @@ class CS3IPlayer : IPlayer {
             .setFragmentedMp4ExtractorFlags(FragmentedMp4Extractor.FLAG_MERGE_FRAGMENTED_SIDX)
 
         // Create an online connection with cache for all online sources
+        activeUnlimitedCacheFactory = null
         val dataSourceFactory = if (onlineSource == null) {
             null
+        } else if (DataStoreHelper.unlimitedMode) {
+            val uCache = UnlimitedVideoCacheManager.getOrCreateCache(context)
+            if (uCache != null) {
+                UnlimitedVideoCacheManager.buildCacheDataSourceFactory(uCache, onlineSource).also {
+                    activeUnlimitedCacheFactory = it
+                }
+            } else {
+                if (simpleCache == null)
+                    simpleCache = getCache(context, simpleCacheSize)
+
+                CacheDataSource.Factory().apply {
+                    simpleCache?.let { setCache(it) }
+                    setUpstreamDataSourceFactory(onlineSource)
+                }
+            }
         } else {
             if (simpleCache == null)
                 simpleCache = getCache(context, simpleCacheSize)
@@ -1479,6 +1506,22 @@ class CS3IPlayer : IPlayer {
 
             event(PlayerAttachedEvent(exoPlayer))
             exoPlayer?.prepare()
+
+            unlimitedPrefetchSession?.stop()
+            unlimitedPrefetchSession = null
+            if (DataStoreHelper.unlimitedMode && onlineSource != null && mediaSlices.isNotEmpty()) {
+                val uCache = UnlimitedVideoCacheManager.getOrCreateCache(context)
+                val uFactory = activeUnlimitedCacheFactory
+                val exo = exoPlayer
+                if (uCache != null && uFactory != null && exo != null) {
+                    unlimitedPrefetchSession = UnlimitedVideoCacheManager.startSession(
+                        exoPlayer = exo,
+                        cache = uCache,
+                        cacheDataSourceFactory = uFactory,
+                        mediaSlices = mediaSlices,
+                    )
+                }
+            }
 
             // For offline fragmented MP4s, FLAG_MERGE_FRAGMENTED_SIDX builds the SIDX seek map
             // incrementally as data is buffered. The initial seek resolves to the nearest merged
@@ -1820,13 +1863,24 @@ class CS3IPlayer : IPlayer {
      * @return List of MediaSource for audio tracks
      */
     private fun getAudioSources(
+        context: Context,
         audioTracks: List<AudioFile>,
         interceptor: Interceptor?,
     ): List<MediaSource> {
+        val unlimitedCache = if (DataStoreHelper.unlimitedMode) {
+            UnlimitedVideoCacheManager.getOrCreateCache(context)
+        } else {
+            null
+        }
         return audioTracks.mapNotNull { audio ->
             try {
                 val mediaItem = getMediaItem(MimeTypes.AUDIO_UNKNOWN, audio.url)
-                val dataSourceFactory = createOnlineSource(audio.headers, interceptor)
+                val onlineAudioSource = createOnlineSource(audio.headers, interceptor)
+                val dataSourceFactory: DataSource.Factory = if (unlimitedCache != null) {
+                    UnlimitedVideoCacheManager.buildCacheDataSourceFactory(unlimitedCache, onlineAudioSource)
+                } else {
+                    onlineAudioSource
+                }
                 DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItem)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to create audio source for ${audio.url}: ${e.message}")
@@ -2025,6 +2079,7 @@ class CS3IPlayer : IPlayer {
 
             // Create audio sources from ExtractorLink's audioTracks
             val audioSources = getAudioSources(
+                context = context,
                 audioTracks = link.audioTracks,
                 interceptor = interceptor, // Backwards compatibility, needs a new api to work properly
             )
