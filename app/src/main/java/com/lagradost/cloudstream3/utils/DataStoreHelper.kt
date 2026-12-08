@@ -182,6 +182,7 @@ object DataStoreHelper {
     const val TAG = "data_store_helper"
     var accounts by PreferenceDelegate("$TAG/account", arrayOf<Account>())
     var selectedKeyIndex by PreferenceDelegate("$TAG/account_key_index", 0)
+    var unlimitedMode by PreferenceDelegate("$TAG/unlimited_mode", false)
     val currentAccount: String get() = selectedKeyIndex.toString()
 
     private val _selectedAccountNumberFlow = MutableStateFlow(0)

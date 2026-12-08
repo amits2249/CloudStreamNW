@@ -36,12 +36,16 @@ data class AccountState(
     val editAccount: DataStoreHelper.Account? = null,
 
     /** We are currently logged in with this account, we use state instead of effect to prevent bugs */
-    val loggedInWith: Int? = null
+    val loggedInWith: Int? = null,
+
+    /** Persistent Unlimited Mode toggle in the account selector header */
+    val unlimitedMode: Boolean = false
 )
 
 @Immutable
 sealed class AccountAction {
     data class SetEditMode(val canEditAccount: Boolean) : AccountAction()
+    data class SetUnlimitedMode(val enabled: Boolean) : AccountAction()
     object NewAccount : AccountAction()
     data class EditAccount(val account: DataStoreHelper.Account?) : AccountAction()
     data class SaveAccount(val account: DataStoreHelper.Account) : AccountAction()
@@ -74,6 +78,11 @@ class AccountViewModel2(
         when (action) {
             is AccountAction.SetEditMode -> {
                 updateState { copy(canEditAccount = action.canEditAccount) }
+            }
+
+            is AccountAction.SetUnlimitedMode -> {
+                DataStoreHelper.unlimitedMode = action.enabled
+                updateState { copy(unlimitedMode = action.enabled) }
             }
 
             is AccountAction.NewAccount -> {

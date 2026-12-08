@@ -83,6 +83,7 @@ class AccountSelectActivity2 : FragmentActivity(), BiometricCallback {
         val initialState = AccountState(
             canEditAccount = isEditingFromMainActivity,
             lastLoginKeyIndex = DataStoreHelper.selectedKeyIndex,
+            unlimitedMode = DataStoreHelper.unlimitedMode,
             accounts = SearchableData.from(
                 /** We must always have a default account
                  * even if DataStoreHelper.accounts.size = 0 */

@@ -424,6 +424,8 @@
     <string name="auth_locally">Auth Locally</string>
     <string name="switch_account">Switch account</string>
     <string name="add_account">Add account</string>
+    <string name="light_mode">Light Mode</string>
+    <string name="unlimited_mode">Unlimited Mode</string>
     <string name="create_account">Create account</string>
     <string name="add_sync">Add tracking</string>
     <string name="added_sync_format" formatted="true">Added %s</string>

@@ -18,6 +18,11 @@
 
 ## Changes
 
+### 2026-12-09 — Account Selector: Light Mode Option & Unlimited Mode Toggle
+
+- **Light Mode Option (`AccountScreen.kt`, `res/drawable-nodpi/light_mode_scenery.jpg`, `res/values/strings.xml`):** Added a **Light Mode** circular avatar option immediately after the **Add account** button in the account selector row, featuring an alpine lake sunrise scenery image (placeholder UI — no action wired yet).
+- **Unlimited Mode Toggle (`AccountScreen.kt`, `AccountViewModel2.kt`, `AccountSelectActivity2.kt`, `DataStoreHelper.kt`):** Added an **Unlimited Mode** switch right beside the Edit icon in the account selector top bar. Its on/off state is persisted via `DataStoreHelper.unlimitedMode` (`data_store_helper/unlimited_mode`) so it is remembered across restarts.
+
 ### 2026-12-09 — Initial Fork Setup & Build Toolchain
 
 - **JDK 21 Build Toolchain (`gradle/libs.versions.toml`):** Updated `jdkToolchain` from `17` to `21` so the project builds directly with Android Studio's bundled JDK 21 (JBR) while keeping `jvmTarget = "11"`.

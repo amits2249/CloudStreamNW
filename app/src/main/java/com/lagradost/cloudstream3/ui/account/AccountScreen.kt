@@ -7,6 +7,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
@@ -146,24 +149,57 @@ object AccountScreen {
             ) {
                 val (edit, accounts) = remember { FocusRequester.createRefs() }
 
-                IconButton(
-                    onClick = {
-                        onAction(AccountAction.SetEditMode(!state.canEditAccount))
-                    }, modifier = Modifier
-                        .focusRequester(edit)
-                        .focusProperties {
-                            down = accounts
-                        }
-                        .focusOutline(shape = CircleShape)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
+                    modifier = Modifier.padding(horizontal = MaterialTheme.padding.small)
                 ) {
-                    Icon(
-                        painter = if (state.canEditAccount) {
-                            painterResource(R.drawable.close_24px)
-                        } else {
-                            painterResource(R.drawable.edit_24px)
-                        },
-                        contentDescription = stringResource(R.string.manage_accounts)
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
+                        modifier = Modifier
+                            .rounded()
+                            .clickable {
+                                onAction(AccountAction.SetUnlimitedMode(!state.unlimitedMode))
+                            }
+                            .focusProperties {
+                                down = accounts
+                            }
+                            .focusOutline()
+                            .padding(
+                                horizontal = MaterialTheme.padding.small,
+                                vertical = MaterialTheme.padding.extraSmall
+                            )
+                    ) {
+                        Text(
+                            text = stringResource(R.string.unlimited_mode),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Switch(
+                            checked = state.unlimitedMode,
+                            onCheckedChange = null,
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            onAction(AccountAction.SetEditMode(!state.canEditAccount))
+                        }, modifier = Modifier
+                            .focusRequester(edit)
+                            .focusProperties {
+                                down = accounts
+                            }
+                            .focusOutline(shape = CircleShape)
+                    ) {
+                        Icon(
+                            painter = if (state.canEditAccount) {
+                                painterResource(R.drawable.close_24px)
+                            } else {
+                                painterResource(R.drawable.edit_24px)
+                            },
+                            contentDescription = stringResource(R.string.manage_accounts)
+                        )
+                    }
                 }
                 Column(
                     modifier = Modifier
@@ -545,6 +581,51 @@ object AccountScreen {
                     text = stringResource(R.string.add_account),
                     style = MaterialTheme.typography.bodyLarge,
                     textAlign = TextAlign.Center,
+                )
+            }
+
+            var lightModeHasFocus by remember { mutableStateOf(false) }
+            val lightModeInnerPadding by animateDpAsState(
+                targetValue = if (lightModeHasFocus || isLayout(PHONE or EMULATOR)) 0.dp else MaterialTheme.padding.extraSmall,
+            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .width(size)
+                    .onFocusChanged { newFocus ->
+                        lightModeHasFocus = newFocus.hasFocus
+                    }
+            ) {
+                val lightModeInteractionSource = remember { MutableInteractionSource() }
+                Box(
+                    modifier = Modifier
+                        .size(size)
+                        .clickable(interactionSource = lightModeInteractionSource, indication = null) {
+                            // Placeholder option — no action yet
+                        }
+                        .padding(lightModeInnerPadding),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.light_mode_scenery),
+                        contentDescription = stringResource(R.string.light_mode),
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .circleBorder(size)
+                            .whiteOutline(hasFocus = lightModeHasFocus, shape = CircleShape)
+                            .indication(
+                                interactionSource = lightModeInteractionSource,
+                                indication = ripple()
+                            )
+                    )
+                }
+                Spacer(Modifier.height(MaterialTheme.padding.small))
+                Text(
+                    text = stringResource(R.string.light_mode),
+                    style = MaterialTheme.typography.bodyLarge,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
