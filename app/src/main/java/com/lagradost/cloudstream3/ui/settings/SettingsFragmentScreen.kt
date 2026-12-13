@@ -247,8 +247,12 @@ object SettingsFragmentScreen : Screen {
                         )
                 ) {
                     val image =
-                        account.customImage ?: profileImages.getOrNull(account.defaultImageIndex)
-                        ?: profileImages.first()
+                        if (account.keyIndex == DataStoreHelper.LIGHT_MODE_ACCOUNT_KEY_INDEX) {
+                            R.drawable.light_mode_scenery
+                        } else {
+                            account.customImage ?: profileImages.getOrNull(account.defaultImageIndex)
+                            ?: profileImages.first()
+                        }
 
                     AsyncImage(
                         contentScale = ContentScale.Crop,

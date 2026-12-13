@@ -77,18 +77,17 @@ class SettingsProviders : BasePreferenceFragmentCompat() {
         }
 
         getPref(R.string.prefer_media_type_key)?.setOnPreferenceClickListener {
-            val names = enumValues<TvType>().sorted().map { it.name }
-            val default =
-                enumValues<TvType>().sorted().filter { it != TvType.NSFW }.map { it.ordinal }
+            val allowedTypes = enumValues<TvType>().filter { it != TvType.NSFW }.sorted()
+            val names = allowedTypes.map { it.name }
+            val default = allowedTypes.map { it.ordinal }
             val defaultSet = default.map { it.toString() }.toSet()
             val currentList = try {
                 settingsManager.getStringSet(getString(R.string.prefer_media_type_key), defaultSet)
-                    ?.map {
-                        it.toInt()
-                    }
+                    ?.mapNotNull { it.toIntOrNull() }
+                    ?.mapNotNull { ord -> allowedTypes.indexOfFirst { it.ordinal == ord }.takeIf { it >= 0 } }
             } catch (e: Throwable) {
                 null
-            } ?: default
+            } ?: allowedTypes.indices.toList()
 
             activity?.showMultiDialog(
                 names,
@@ -99,7 +98,7 @@ class SettingsProviders : BasePreferenceFragmentCompat() {
                 settingsManager.edit {
                     putStringSet(
                         getString(R.string.prefer_media_type_key),
-                        selectedList.map { it.toString() }.toMutableSet()
+                        selectedList.mapNotNull { allowedTypes.getOrNull(it)?.ordinal?.toString() }.toMutableSet()
                     )
                 }
                 DataStoreHelper.currentHomePage = null

@@ -17,6 +17,7 @@ import androidx.annotation.MainThread
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AlertDialog
 import androidx.core.net.toUri
+import androidx.media3.common.C
 import androidx.media3.common.C.TIME_UNSET
 import androidx.media3.common.C.TRACK_TYPE_AUDIO
 import androidx.media3.common.C.TRACK_TYPE_TEXT
@@ -96,6 +97,12 @@ import com.lagradost.cloudstream3.ui.settings.Globals.PHONE
 import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
 import com.lagradost.cloudstream3.ui.subtitles.SaveCaptionStyle
 import com.lagradost.cloudstream3.ui.subtitles.SubtitlesFragment.Companion.applyStyle
+import com.lagradost.cloudstream3.ui.player.framegen.FrameGenController
+import com.lagradost.cloudstream3.ui.player.framegen.FrameGenGlEffect
+import com.lagradost.cloudstream3.ui.player.framegen.FrameGenLiveState
+import com.lagradost.cloudstream3.ui.player.framegen.FrameGenMode
+import com.lagradost.cloudstream3.ui.player.framegen.FrameGenOptions
+import com.lagradost.cloudstream3.ui.player.framegen.FrameGenTarget
 import com.lagradost.cloudstream3.utils.AppContextUtils.isUsingMobileData
 import com.lagradost.cloudstream3.utils.AppContextUtils.setDefaultFocus
 import com.lagradost.cloudstream3.utils.CLEARKEY_DRM_UUID
@@ -103,6 +110,7 @@ import com.lagradost.cloudstream3.utils.Coroutines.ioSafe
 import com.lagradost.cloudstream3.utils.Coroutines.runOnMainThread
 import com.lagradost.cloudstream3.utils.DataStoreHelper
 import com.lagradost.cloudstream3.utils.DataStoreHelper.currentAccount
+import com.lagradost.cloudstream3.utils.downloader.VideoDownloadManager
 import com.lagradost.cloudstream3.utils.DrmExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkPlayList
@@ -140,9 +148,21 @@ const val toleranceAfterUs = 300_000L
 
 @OptIn(UnstableApi::class)
 class CS3IPlayer : IPlayer {
+    @Volatile
+    var activeStableEpisodeId: Int? = null
+
+    @Volatile
+    var activeExportInfo: UnlimitedVideoCacheManager.ExportEpisodeInfo? = null
+
     private var playerListener: Player.Listener? = null
     private var unlimitedPrefetchSession: UnlimitedVideoCacheManager.UnlimitedPrefetchSession? = null
     private var activeUnlimitedCacheFactory: CacheDataSource.Factory? = null
+    private var activeUnlimitedUpstreamFactory: DataSource.Factory? = null
+    private var activeUnlimitedCallTracker: UnlimitedVideoCacheManager.PrefetchCallTracker? = null
+    private var activeUnlimitedByteTracker: UnlimitedVideoCacheManager.ExoBytePositionTracker? = null
+    private var activeExternalAudioKeys: Set<String> = emptySet()
+    private var frameGenController: FrameGenController? = null
+    private var frameGenEffectInstalled: Boolean = false
     private var isPlaying = false
     private var exoPlayer: ExoPlayer? = null
         set(value) {
@@ -208,6 +228,346 @@ class CS3IPlayer : IPlayer {
         val licenseUrl: String? = null,
         val keyRequestParameters: HashMap<String, String>,
     )
+
+    data class PlayerNerdStats(
+        val videoUrl: String?,
+        val sourceName: String?,
+        val streamType: String,
+        val videoFormatLabel: String?,
+        val hdrInfo: String?,
+        val videoWidth: Int,
+        val videoHeight: Int,
+        val frameRate: Float,
+        val videoMime: String?,
+        val videoCodecs: String?,
+        val videoBitrate: Int,
+        val audioMime: String?,
+        val audioChannels: Int,
+        val audioSampleRate: Int,
+        val audioBitrate: Int,
+        val droppedFrames: Int,
+        val bufferAheadMs: Long,
+        val positionMs: Long,
+        val durationMs: Long,
+        val playbackSpeed: Float,
+        val referer: String?,
+        val torrent: TorrentNerdInfo? = null,
+    )
+
+    data class TorrentNerdInfo(
+        val state: String,
+        val activePeers: Int,
+        val totalPeers: Int,
+        val seeders: Int,
+        val speedBytesPerSec: Long,
+        val loadedBytes: Long,
+        val totalBytes: Long,
+        val preloadedBytes: Long,
+        val preloadSize: Long,
+    )
+
+    @Volatile
+    private var latestTorrentStatus: Torrent.TorrentStatus? = null
+
+    @Volatile
+    private var torrentConnecting: Boolean = false
+
+    @Volatile
+    private var measuredFrameRate: Float = -1f
+    private var lastFramePtsUs: Long = Long.MIN_VALUE
+    private val frameDeltaWindowUs = LongArray(16)
+    private var frameDeltaCount: Int = 0
+    private var frameDeltaCursor: Int = 0
+    private val nativeWallNanos = LongArray(64)
+    private var nativeWallCursor: Int = 0
+    private var nativeWallCount: Int = 0
+    @Volatile
+    private var liveNativeWallFps: Float = 0f
+
+    private fun resetFrameRateTracker() {
+        measuredFrameRate = -1f
+        lastFramePtsUs = Long.MIN_VALUE
+        frameDeltaCount = 0
+        frameDeltaCursor = 0
+        nativeWallCursor = 0
+        nativeWallCount = 0
+        liveNativeWallFps = 0f
+    }
+
+    private fun onVideoFrameRendered(presentationTimeUs: Long, formatFrameRate: Float) {
+        val nowNs = android.os.SystemClock.elapsedRealtimeNanos()
+        nativeWallNanos[nativeWallCursor] = nowNs
+        nativeWallCursor = (nativeWallCursor + 1) % nativeWallNanos.size
+        if (nativeWallCount < nativeWallNanos.size) nativeWallCount++
+        val cutoff = nowNs - 1_000_000_000L
+        var framesInWin = 0
+        var oldestInWin = nowNs
+        for (i in 0 until nativeWallCount) {
+            val t = nativeWallNanos[i]
+            if (t >= cutoff) {
+                framesInWin++
+                if (t < oldestInWin) oldestInWin = t
+            }
+        }
+        val spanSec = ((nowNs - oldestInWin).coerceAtLeast(100_000_000L)) / 1_000_000_000.0
+        liveNativeWallFps = if (framesInWin >= 2) ((framesInWin - 1) / spanSec).toFloat().coerceIn(0f, 240f) else 0f
+
+        if (formatFrameRate > 0f && formatFrameRate < 300f) {
+            measuredFrameRate = formatFrameRate
+            return
+        }
+        val prev = lastFramePtsUs
+        lastFramePtsUs = presentationTimeUs
+        if (prev == Long.MIN_VALUE) return
+        val deltaUs = presentationTimeUs - prev
+        // Valid inter-frame interval: 4ms (250fps) .. 200ms (5fps); ignores seeks/jumps
+        if (deltaUs in 4_000L..200_000L) {
+            frameDeltaWindowUs[frameDeltaCursor] = deltaUs
+            frameDeltaCursor = (frameDeltaCursor + 1) % frameDeltaWindowUs.size
+            if (frameDeltaCount < frameDeltaWindowUs.size) frameDeltaCount++
+            var sum = 0L
+            for (i in 0 until frameDeltaCount) sum += frameDeltaWindowUs[i]
+            val avgUs = sum.toDouble() / frameDeltaCount.toDouble()
+            if (avgUs > 0.0) {
+                measuredFrameRate = (1_000_000.0 / avgUs).toFloat()
+            }
+        }
+    }
+
+    private fun computeLiveNativeWallFpsNow(): Float {
+        if (nativeWallCount < 2) return 0f
+        val nowNs = android.os.SystemClock.elapsedRealtimeNanos()
+        val cutoff = nowNs - 1_000_000_000L
+        var framesInWin = 0
+        var oldestInWin = nowNs
+        var newestInWin = 0L
+        for (i in 0 until nativeWallCount) {
+            val t = nativeWallNanos[i]
+            if (t >= cutoff) {
+                framesInWin++
+                if (t < oldestInWin) oldestInWin = t
+                if (t > newestInWin) newestInWin = t
+            }
+        }
+        if (framesInWin < 2 || (nowNs - newestInWin) > 650_000_000L) return 0f
+        val spanSec = ((newestInWin - oldestInWin).coerceAtLeast(100_000_000L)) / 1_000_000_000.0
+        return ((framesInWin - 1) / spanSec).toFloat().coerceIn(0f, 240f)
+    }
+
+    /** Returns live post-FrameGen output FPS (or live native rendered FPS when Frame Gen is off). */
+    fun getLiveOutputFps(): Float {
+        val exo = exoPlayer ?: return 0f
+        if (!exo.isPlaying) return 0f
+        val ctrl = frameGenController
+        if (frameGenEffectInstalled && ctrl != null) {
+            val fgFps = ctrl.computeActualOutputFpsNow()
+            if (fgFps > 1f) return fgFps
+        }
+        val nativeFps = computeLiveNativeWallFpsNow()
+        if (nativeFps > 1f) return nativeFps
+        val fmtRate = exo.videoFormat?.frameRate?.takeIf { it > 0f } ?: measuredFrameRate
+        return if (fmtRate > 0f) fmtRate * playBackSpeed else 0f
+    }
+
+    fun getFrameGenLiveState(): FrameGenLiveState {
+        return frameGenController?.snapshot() ?: FrameGenLiveState(
+            isInstalled = frameGenEffectInstalled,
+            mode = FrameGenController.currentSavedMode(),
+            target = FrameGenController.currentSavedTarget(),
+            options = FrameGenController.currentSavedOptions(),
+            sourceFps = exoPlayer?.videoFormat?.frameRate?.takeIf { it > 0f }
+                ?: measuredFrameRate.takeIf { it > 0f } ?: 0f,
+            actualOutputFps = getLiveOutputFps(),
+        )
+    }
+
+    fun applyFrameGenConfig(
+        context: Context,
+        mode: FrameGenMode,
+        target: FrameGenTarget,
+        options: FrameGenOptions = FrameGenController.currentSavedOptions(),
+    ) {
+        FrameGenController.saveSettings(mode, target, options)
+        val ctrl = frameGenController
+        if (frameGenEffectInstalled && ctrl != null) {
+            // Instant live switch with zero rebuffering!
+            val (sw, sh) = FrameGenController.detectScreenSizePx(context)
+            ctrl.displayRefreshHz = FrameGenController.detectDisplayRefreshHz(context)
+            ctrl.screenWidthPx = sw
+            ctrl.screenHeightPx = sh
+            ctrl.mode = mode
+            ctrl.target = target
+            ctrl.options = options
+            ctrl.playbackSpeed = playBackSpeed
+            FrameGenController.publishState(ctrl.snapshot())
+            return
+        }
+        // Media3 requires setVideoEffects() before prepare(); rebuild cleanly at exact millisecond
+        if (mode != FrameGenMode.OFF && (currentLink != null || currentDownloadedFile != null)) {
+            val resumePos = exoPlayer?.currentPosition?.coerceAtLeast(0L)
+            if (resumePos != null && resumePos > 0L) {
+                playbackPosition = resumePos
+            }
+            reloadPlayer(context)
+        }
+    }
+
+    fun updateFrameGenDisplayHz(displayHz: Int) {
+        frameGenController?.let { ctrl ->
+            ctrl.displayRefreshHz = displayHz.coerceIn(30, 240)
+            FrameGenController.publishState(ctrl.snapshot())
+        }
+    }
+
+    fun getNerdStats(): PlayerNerdStats {
+        val exo = exoPlayer
+        val link = currentLink
+        val vf = exo?.videoFormat
+        val af = exo?.audioFormat
+        val pos = exo?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        val dur = exo?.duration?.takeIf { it > 0L && it != TIME_UNSET } ?: 0L
+        val buf = exo?.bufferedPosition?.coerceAtLeast(pos) ?: pos
+        val isOfflineCachedLink = link?.url?.startsWith(UnlimitedVideoCacheManager.OFFLINE_CACHE_URL_PREFIX) == true
+        val videoUrl = if (isOfflineCachedLink) {
+            "Offline Cache (${link.source})"
+        } else {
+            link?.url ?: currentDownloadedFile?.uri?.toString()
+                ?: exo?.currentMediaItem?.localConfiguration?.uri?.toString()
+        }
+        val streamType = when {
+            isOfflineCachedLink -> "Cached Offline (100%)"
+            link != null -> when (link.type) {
+                ExtractorLinkType.M3U8 -> "HLS (M3U8)"
+                ExtractorLinkType.DASH -> "DASH (MPD)"
+                ExtractorLinkType.VIDEO -> if (isTorrentStreamUrl(link.url)) "Torrent (HTTP stream)" else "Progressive (HTTP)"
+                ExtractorLinkType.TORRENT, ExtractorLinkType.MAGNET -> "Torrent"
+            }
+
+            currentDownloadedFile != null -> "Offline Download (100%)"
+            else -> "Unknown"
+        }
+
+        val containerName = when (vf?.containerMimeType?.lowercase()) {
+            MimeTypes.VIDEO_MATROSKA -> "MKV"
+            MimeTypes.VIDEO_MP4, MimeTypes.APPLICATION_MP4 -> "MP4"
+            MimeTypes.VIDEO_WEBM -> "WebM"
+            MimeTypes.VIDEO_MP2T -> "MPEG-TS"
+            MimeTypes.VIDEO_FLV -> "FLV"
+            MimeTypes.VIDEO_AVI -> "AVI"
+            MimeTypes.APPLICATION_M3U8 -> "HLS"
+            MimeTypes.APPLICATION_MPD -> "DASH"
+            else -> {
+                val urlLower = videoUrl?.substringBefore('?')?.lowercase().orEmpty()
+                when {
+                    urlLower.endsWith(".mkv") -> "MKV"
+                    urlLower.endsWith(".mp4") || urlLower.endsWith(".m4v") -> "MP4"
+                    urlLower.endsWith(".webm") -> "WebM"
+                    urlLower.endsWith(".m3u8") -> "HLS"
+                    urlLower.endsWith(".mpd") -> "DASH"
+                    urlLower.endsWith(".ts") -> "MPEG-TS"
+                    else -> null
+                }
+            }
+        }
+        val friendlyCodec = when (vf?.sampleMimeType?.lowercase()) {
+            MimeTypes.VIDEO_H265 -> "HEVC (H.265)"
+            MimeTypes.VIDEO_H264 -> "AVC (H.264)"
+            MimeTypes.VIDEO_AV1 -> "AV1"
+            MimeTypes.VIDEO_VP9 -> "VP9"
+            MimeTypes.VIDEO_VP8 -> "VP8"
+            MimeTypes.VIDEO_DOLBY_VISION -> "Dolby Vision"
+            MimeTypes.VIDEO_MP4V -> "MPEG-4"
+            else -> vf?.sampleMimeType
+        }
+        val videoFormatLabel = listOfNotNull(containerName, friendlyCodec)
+            .distinct()
+            .joinToString(" • ")
+            .ifBlank { null }
+
+        val hdrInfo = vf?.let { format ->
+            val ci = format.colorInfo
+            val codecStr = format.codecs?.lowercase().orEmpty()
+            val isDolbyVision = format.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION ||
+                codecStr.startsWith("dvhe") || codecStr.startsWith("dvh1") ||
+                codecStr.startsWith("dvav") || codecStr.startsWith("dav1")
+            val hdrType = when {
+                isDolbyVision -> "Dolby Vision"
+                ci?.colorTransfer == C.COLOR_TRANSFER_ST2084 -> "HDR10 (PQ)"
+                ci?.colorTransfer == C.COLOR_TRANSFER_HLG -> "HLG HDR"
+                ci?.colorTransfer == C.COLOR_TRANSFER_SDR ||
+                    ci?.colorTransfer == C.COLOR_TRANSFER_SRGB ||
+                    ci?.colorTransfer == C.COLOR_TRANSFER_GAMMA_2_2 -> "SDR"
+                else -> null
+            }
+            val bitDepth = ci?.lumaBitdepth?.takeIf { it > 0 }?.let { "${it}-bit" }
+            val colorSpace = when (ci?.colorSpace) {
+                C.COLOR_SPACE_BT2020 -> "BT.2020"
+                C.COLOR_SPACE_BT709 -> "BT.709"
+                C.COLOR_SPACE_BT601 -> "BT.601"
+                else -> null
+            }
+            val colorRange = when (ci?.colorRange) {
+                C.COLOR_RANGE_FULL -> "Full"
+                C.COLOR_RANGE_LIMITED -> "Limited"
+                else -> null
+            }
+            val parts = listOfNotNull(hdrType, bitDepth, colorSpace, colorRange)
+            parts.joinToString(" • ").ifBlank { null }
+        }
+
+        val resolvedFrameRate = vf?.frameRate?.takeIf { it > 0f }
+            ?: exo?.currentTracks?.groups?.asSequence()
+                ?.filter { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+                ?.flatMap { g -> (0 until g.length).asSequence().map { g.getTrackFormat(it).frameRate } }
+                ?.firstOrNull { it > 0f }
+            ?: measuredFrameRate.takeIf { it > 0f }
+            ?: -1f
+
+        return PlayerNerdStats(
+            videoUrl = videoUrl,
+            sourceName = link?.let { "${it.source} • ${it.name}" } ?: currentDownloadedFile?.name,
+            streamType = streamType,
+            videoFormatLabel = videoFormatLabel,
+            hdrInfo = hdrInfo,
+            videoWidth = vf?.width ?: 0,
+            videoHeight = vf?.height ?: 0,
+            frameRate = resolvedFrameRate,
+            videoMime = vf?.sampleMimeType,
+            videoCodecs = vf?.codecs,
+            videoBitrate = vf?.bitrate ?: -1,
+            audioMime = af?.sampleMimeType,
+            audioChannels = af?.channelCount ?: -1,
+            audioSampleRate = af?.sampleRate ?: -1,
+            audioBitrate = af?.bitrate ?: -1,
+            droppedFrames = exo?.videoDecoderCounters?.droppedBufferCount ?: 0,
+            bufferAheadMs = (buf - pos).coerceAtLeast(0L),
+            positionMs = pos,
+            durationMs = dur,
+            playbackSpeed = exo?.playbackParameters?.speed ?: playBackSpeed,
+            referer = link?.referer?.takeIf { it.isNotBlank() },
+            torrent = buildTorrentInfo(),
+        )
+    }
+
+    private fun buildTorrentInfo(): TorrentNerdInfo? {
+        val st = latestTorrentStatus
+        if (st == null) {
+            return if (torrentConnecting) {
+                TorrentNerdInfo("Connecting to swarm...", 0, 0, 0, 0L, 0L, 0L, 0L, 0L)
+            } else null
+        }
+        return TorrentNerdInfo(
+            state = st.statString,
+            activePeers = st.activePeers ?: 0,
+            totalPeers = st.totalPeers ?: 0,
+            seeders = st.connectedSeeders ?: 0,
+            speedBytesPerSec = st.downloadSpeed?.toLong() ?: 0L,
+            loadedBytes = st.loadedSize ?: 0L,
+            totalBytes = st.torrentSize ?: 0L,
+            preloadedBytes = st.preloadedBytes ?: 0L,
+            preloadSize = st.preloadSize ?: 0L,
+        )
+    }
 
     override fun getDuration(): Long? = exoPlayer?.duration
     override fun getPosition(): Long? = exoPlayer?.currentPosition
@@ -603,12 +963,70 @@ class CS3IPlayer : IPlayer {
         }
     }
 
+    private val localWatchdogHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var localWatchdogRunnable: Runnable? = null
+    private var localWatchdogNudges = 0
+    private var lastLocalWatchdogPosMs = -1L
+
+    private fun cancelLocalBufferingWatchdog(resetNudges: Boolean) {
+        localWatchdogRunnable?.let { localWatchdogHandler.removeCallbacks(it) }
+        localWatchdogRunnable = null
+        if (resetNudges) {
+            val pos = exoPlayer?.currentPosition ?: -1L
+            if (lastLocalWatchdogPosMs < 0L || kotlin.math.abs(pos - lastLocalWatchdogPosMs) > 3_000L) {
+                localWatchdogNudges = 0
+                lastLocalWatchdogPosMs = -1L
+            }
+        }
+    }
+
+    private fun scheduleLocalBufferingWatchdog(player: ExoPlayer) {
+        val isLocal = currentLink == null ||
+            currentLink?.url?.startsWith(UnlimitedVideoCacheManager.OFFLINE_CACHE_URL_PREFIX) == true
+        if (!isLocal || localWatchdogNudges >= 3 || localWatchdogRunnable != null) return
+
+        val runnable = Runnable {
+            localWatchdogRunnable = null
+            if (exoPlayer === player &&
+                player.playWhenReady &&
+                player.playbackState == Player.STATE_BUFFERING &&
+                localWatchdogNudges < 3
+            ) {
+                localWatchdogNudges++
+                val pos = player.currentPosition.coerceAtLeast(0L)
+                val sameSpot = lastLocalWatchdogPosMs >= 0L && kotlin.math.abs(pos - lastLocalWatchdogPosMs) < 1_500L
+                val dur = player.duration
+                val targetPos = if (sameSpot && (dur <= 0L || pos + 750L < dur)) {
+                    pos + (localWatchdogNudges - 1) * 750L
+                } else {
+                    pos
+                }
+                lastLocalWatchdogPosMs = pos
+                Log.w(TAG, "Local playback stalled in STATE_BUFFERING at ${pos}ms — auto-nudging decoder (#$localWatchdogNudges -> ${targetPos}ms)")
+                player.seekTo(targetPos)
+            }
+        }
+        localWatchdogRunnable = runnable
+        localWatchdogHandler.postDelayed(runnable, 5_000L)
+    }
+
     private fun releasePlayer(saveTime: Boolean = true) {
         Log.i(TAG, "releasePlayer")
         eventLooperIndex += 1
+        Torrent.activePlaybackHash = null
         unlimitedPrefetchSession?.stop()
         unlimitedPrefetchSession = null
+        UnlimitedVideoCacheManager.clearProgress()
         activeUnlimitedCacheFactory = null
+        activeUnlimitedUpstreamFactory = null
+        activeUnlimitedCallTracker?.cancelAll()
+        activeUnlimitedCallTracker = null
+        activeUnlimitedByteTracker = null
+        activeExternalAudioKeys = emptySet()
+        frameGenController = null
+        frameGenEffectInstalled = false
+        FrameGenController.clearState()
+        resetFrameRateTracker()
         if (saveTime)
             updatedTime()
 
@@ -675,9 +1093,15 @@ class CS3IPlayer : IPlayer {
     override fun setPlaybackSpeed(speed: Float) {
         exoPlayer?.setPlaybackSpeed(speed)
         playBackSpeed = speed
+        frameGenController?.playbackSpeed = speed
     }
 
     companion object {
+        private fun isTorrentStreamUrl(url: String): Boolean {
+            val u = url.lowercase()
+            return (u.startsWith("http://127.0.0.1:") || u.startsWith("http://localhost:")) && u.contains("/stream/")
+        }
+
         private const val CRONET_TIMEOUT_MS = 15_000
         private const val SKIP_CHAPTER_END_MARGIN_MS = 500L
 
@@ -688,6 +1112,7 @@ class CS3IPlayer : IPlayer {
          * 3. Disk usage, as we simply use the same folder
          * */
         private var cronetEngine: CronetEngine? = null
+        private val cronetCallbackExecutor by lazy { Executors.newCachedThreadPool() }
 
         /**
          * How many active sessions we have.
@@ -759,13 +1184,14 @@ class CS3IPlayer : IPlayer {
             headers: Map<String, String>?,
             interceptor: Interceptor?
         ): HttpDataSource.Factory {
-            val client = if (interceptor == null) {
-                app.baseClient
-            } else {
-                app.baseClient.newBuilder()
-                    .addInterceptor(interceptor)
-                    .build()
-            }
+            val client = app.baseClient.newBuilder()
+                .cache(null)
+                .apply {
+                    if (interceptor != null) {
+                        addInterceptor(interceptor)
+                    }
+                }
+                .build()
             val source = OkHttpDataSource.Factory(client).setUserAgent(USER_AGENT)
 
             if (!headers.isNullOrEmpty()) {
@@ -819,11 +1245,15 @@ class CS3IPlayer : IPlayer {
 
             val source = if (interceptor == null) {
                 if (engine == null) {
-                    Log.d(TAG, "Using DefaultHttpDataSource for $link")
-                    OkHttpDataSource.Factory(app.baseClient).setUserAgent(userAgent)
+                    Log.d(TAG, "Using OkHttpDataSource (dedicated playback pool) for $link")
+                    val streamClient = app.baseClient.newBuilder()
+                        .cache(null)
+                        .connectionPool(okhttp3.ConnectionPool(8, 2, java.util.concurrent.TimeUnit.MINUTES))
+                        .build()
+                    OkHttpDataSource.Factory(streamClient).setUserAgent(userAgent)
                 } else {
                     Log.d(TAG, "Using CronetDataSource for $link")
-                    CronetDataSource.Factory(engine, Executors.newSingleThreadExecutor())
+                    CronetDataSource.Factory(engine, cronetCallbackExecutor)
                         .setUserAgent(userAgent)
                         .setConnectionTimeoutMs(CRONET_TIMEOUT_MS)
                         .setReadTimeoutMs(CRONET_TIMEOUT_MS)
@@ -831,8 +1261,10 @@ class CS3IPlayer : IPlayer {
                         .setHandleSetCookieRequests(true)
                 }
             } else {
-                Log.d(TAG, "Using OkHttpDataSource for $link")
+                Log.d(TAG, "Using OkHttpDataSource (dedicated playback pool + interceptor) for $link")
                 val client = app.baseClient.newBuilder()
+                    .cache(null)
+                    .connectionPool(okhttp3.ConnectionPool(8, 2, java.util.concurrent.TimeUnit.MINUTES))
                     .addInterceptor(interceptor)
                     .build()
                 OkHttpDataSource.Factory(client).setUserAgent(userAgent)
@@ -850,6 +1282,38 @@ class CS3IPlayer : IPlayer {
             return source.apply {
                 setDefaultRequestProperties(headers)
             }
+        }
+
+        private fun createPrefetchVideoSource(
+            link: ExtractorLink,
+            interceptor: Interceptor?,
+        ): Pair<HttpDataSource.Factory, UnlimitedVideoCacheManager.PrefetchCallTracker> {
+            val userAgent = link.headers.entries.find {
+                it.key.equals("User-Agent", ignoreCase = true)
+            }?.value ?: USER_AGENT
+
+            val clientBuilder = app.baseClient.newBuilder()
+                .cache(null)
+                .connectionPool(okhttp3.ConnectionPool(64, 2, java.util.concurrent.TimeUnit.MINUTES))
+                .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
+            if (interceptor != null) {
+                clientBuilder.addInterceptor(interceptor)
+            }
+            clientBuilder.addInterceptor(UnlimitedVideoCacheManager.PrefetchValidationInterceptor())
+            val client = clientBuilder.build()
+            val tracker = UnlimitedVideoCacheManager.PrefetchCallTracker(client)
+
+            val refererMap =
+                if (link.referer.isBlank()) emptyMap() else mapOf("referer" to link.referer)
+            val headers = refererMap + link.headers
+
+            val factory = OkHttpDataSource.Factory(tracker)
+                .setUserAgent(userAgent)
+                .apply {
+                    setDefaultRequestProperties(headers)
+                }
+            return factory to tracker
         }
 
         private fun Context.createOfflineSource(): DataSource.Factory {
@@ -886,8 +1350,15 @@ class CS3IPlayer : IPlayer {
             return getMediaItemBuilder(mimeType).setUri(uri).build()
         }
 
-        private fun getMediaItem(mimeType: String, url: String): MediaItem {
-            return getMediaItemBuilder(mimeType).setUri(url).build()
+        private fun getMediaItem(mimeType: String, url: String, customCacheKey: String? = null): MediaItem {
+            return getMediaItemBuilder(mimeType)
+                .setUri(url)
+                .apply {
+                    if (!customCacheKey.isNullOrBlank()) {
+                        setCustomCacheKey(customCacheKey)
+                    }
+                }
+                .build()
         }
 
         private fun getTrackSelector(context: Context, maxVideoHeight: Int?, tunnelingEnabled : Boolean): TrackSelector {
@@ -1069,6 +1540,8 @@ class CS3IPlayer : IPlayer {
         while (eventLooperIndex <= currentIndex && eventHandler != null) {
             try {
                 val status = Torrent.get(hash)
+                latestTorrentStatus = status
+                torrentConnecting = false
                 event(
                     DownloadEvent(
                         connections = status.activePeers,
@@ -1288,33 +1761,43 @@ class CS3IPlayer : IPlayer {
                 // Allows any seeking to be +- 0.3s to allow for faster seeking
                 .setSeekParameters(SeekParameters(toleranceBeforeUs, toleranceAfterUs))
                 .setLoadControl(
-                    DefaultLoadControl.Builder()
-                        .setTargetBufferBytes(
-                            if (cacheSize <= 0) {
-                                DefaultLoadControl.DEFAULT_TARGET_BUFFER_BYTES
-                            } else {
-                                if (cacheSize > Int.MAX_VALUE) Int.MAX_VALUE else cacheSize.toInt()
-                            }
-                        )
-                        .setBackBuffer(
-                            if (DataStoreHelper.unlimitedMode) 60000 else 30000,
-                            true
-                        )
-                        .setBufferDurationsMs(
-                            DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
-                            if (DataStoreHelper.unlimitedMode) {
-                                maxOf(
-                                    if (videoBufferMs <= 0) DefaultLoadControl.DEFAULT_MAX_BUFFER_MS else videoBufferMs.toInt(),
-                                    120_000
-                                )
-                            } else if (videoBufferMs <= 0) {
-                                DefaultLoadControl.DEFAULT_MAX_BUFFER_MS
-                            } else {
-                                videoBufferMs.toInt()
-                            },
-                            DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
-                            DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
-                        ).build()
+                    run {
+                        val isLocalPlayback = onlineSource == null ||
+                            currentLink == null ||
+                            currentLink?.url?.startsWith(UnlimitedVideoCacheManager.OFFLINE_CACHE_URL_PREFIX) == true
+                        val resolvedMaxBufferMs = if (DataStoreHelper.unlimitedMode) {
+                            maxOf(
+                                if (videoBufferMs <= 0) DefaultLoadControl.DEFAULT_MAX_BUFFER_MS else videoBufferMs.toInt(),
+                                120_000
+                            )
+                        } else if (videoBufferMs <= 0) {
+                            DefaultLoadControl.DEFAULT_MAX_BUFFER_MS
+                        } else {
+                            videoBufferMs.toInt().coerceAtLeast(10_000)
+                        }
+                        val resolvedMinBufferMs = minOf(DefaultLoadControl.DEFAULT_MIN_BUFFER_MS, resolvedMaxBufferMs)
+                        val resolvedTargetBytes = when {
+                            isLocalPlayback -> DefaultLoadControl.DEFAULT_TARGET_BUFFER_BYTES
+                            cacheSize <= 0 -> DefaultLoadControl.DEFAULT_TARGET_BUFFER_BYTES
+                            DataStoreHelper.unlimitedMode -> maxOf(cacheSize, 128L * 1024L * 1024L)
+                                .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                            else -> maxOf(cacheSize, 64L * 1024L * 1024L)
+                                .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                        }
+                        DefaultLoadControl.Builder()
+                            .setTargetBufferBytes(resolvedTargetBytes)
+                            .setPrioritizeTimeOverSizeThresholds(true)
+                            .setBackBuffer(
+                                if (DataStoreHelper.unlimitedMode) 30_000 else 15_000,
+                                false
+                            )
+                            .setBufferDurationsMs(
+                                resolvedMinBufferMs,
+                                resolvedMaxBufferMs,
+                                DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
+                                DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
+                            ).build()
+                    }
                 )
 
         // Because "Java rules" the media3 team hates to do open classes so we have to copy paste the entire thing to add a custom extractor
@@ -1324,14 +1807,27 @@ class CS3IPlayer : IPlayer {
 
         // Create an online connection with cache for all online sources
         activeUnlimitedCacheFactory = null
-        val dataSourceFactory = if (onlineSource == null) {
+        activeUnlimitedByteTracker = null
+        val dataSourceFactory: DataSource.Factory? = if (onlineSource == null) {
             null
         } else if (DataStoreHelper.unlimitedMode) {
             val uCache = UnlimitedVideoCacheManager.getOrCreateCache(context)
             if (uCache != null) {
-                UnlimitedVideoCacheManager.buildCacheDataSourceFactory(uCache, onlineSource).also {
-                    activeUnlimitedCacheFactory = it
+                // Clear any stale redirected URI persisted by a previous session so reopening a
+                // partially-cached video with a fresh signed URL never hits yesterday's expired redirect.
+                mediaItemSlices.forEach { slice ->
+                    slice.mediaItem.localConfiguration?.customCacheKey?.let { key ->
+                        UnlimitedVideoCacheManager.clearStaleRedirect(uCache, key)
+                    }
                 }
+                val prefetchUpstream = activeUnlimitedUpstreamFactory ?: onlineSource
+                val prefetchCacheFactory = UnlimitedVideoCacheManager.buildCacheDataSourceFactory(uCache, prefetchUpstream)
+                val playerCacheFactory = UnlimitedVideoCacheManager.buildPlayerCacheDataSourceFactory(uCache, onlineSource)
+                val tracker = UnlimitedVideoCacheManager.ExoBytePositionTracker()
+                activeUnlimitedCacheFactory = prefetchCacheFactory
+                activeUnlimitedUpstreamFactory = prefetchUpstream
+                activeUnlimitedByteTracker = tracker
+                UnlimitedVideoCacheManager.wrapWithTransferListener(playerCacheFactory, tracker)
             } else {
                 if (simpleCache == null)
                     simpleCache = getCache(context, simpleCacheSize)
@@ -1447,6 +1943,27 @@ class CS3IPlayer : IPlayer {
             }
         }
         return exoPlayerBuilder.build().apply {
+            val savedFgMode = FrameGenController.currentSavedMode()
+            if (savedFgMode != FrameGenMode.OFF && mediaItemSlices.isNotEmpty()) {
+                val (sw, sh) = FrameGenController.detectScreenSizePx(context)
+                val ctrl = FrameGenController(
+                    initialMode = savedFgMode,
+                    initialTarget = FrameGenController.currentSavedTarget(),
+                    initialOptions = FrameGenController.currentSavedOptions(),
+                    displayHz = FrameGenController.detectDisplayRefreshHz(context),
+                    screenWidthPx = sw,
+                    screenHeightPx = sh,
+                ).apply {
+                    playbackSpeed = playBackSpeed
+                }
+                frameGenController = ctrl
+                frameGenEffectInstalled = true
+                setVideoEffects(listOf(FrameGenGlEffect(context.applicationContext, ctrl)))
+                FrameGenController.publishState(ctrl.snapshot())
+            } else {
+                frameGenController = null
+                frameGenEffectInstalled = false
+            }
             setPlayWhenReady(playWhenReady)
             seekTo(currentWindow, playbackPosition)
             // Merge video, subtitles and external audio tracks
@@ -1457,6 +1974,9 @@ class CS3IPlayer : IPlayer {
             )
             setHandleAudioBecomingNoisy(true)
             setPlaybackSpeed(playBackSpeed)
+            setVideoFrameMetadataListener { presentationTimeUs, _, format, _ ->
+                onVideoFrameRendered(presentationTimeUs, format.frameRate)
+            }
             this.addAnalyticsListener(tracksAnalyticsListener)
         }
     }
@@ -1519,6 +2039,16 @@ class CS3IPlayer : IPlayer {
                         cache = uCache,
                         cacheDataSourceFactory = uFactory,
                         mediaSlices = mediaSlices,
+                        enableMultiThread = VideoDownloadManager.isMultiThreadDownloadEnabled(context),
+                        byteTracker = activeUnlimitedByteTracker,
+                        profileKey = currentAccount,
+                        upstreamFactory = activeUnlimitedUpstreamFactory,
+                        appContext = context.applicationContext,
+                        exportInfo = activeExportInfo?.copy(
+                            linkNameHint = currentLink?.name ?: currentLink?.url
+                        ),
+                        callTracker = activeUnlimitedCallTracker,
+                        extraProtectedKeys = activeExternalAudioKeys,
                     )
                 }
             }
@@ -1626,23 +2156,27 @@ class CS3IPlayer : IPlayer {
                     if (playWhenReady) {
                         when (playbackState) {
                             Player.STATE_READY -> {
-
+                                cancelLocalBufferingWatchdog(resetNudges = true)
                             }
 
                             Player.STATE_ENDED -> {
+                                cancelLocalBufferingWatchdog(resetNudges = true)
                                 event(VideoEndedEvent())
                             }
 
                             Player.STATE_BUFFERING -> {
                                 updatedTime(source = PlayerEventSource.Player)
+                                exoPlayer?.let { scheduleLocalBufferingWatchdog(it) }
                             }
 
                             Player.STATE_IDLE -> {
-
+                                cancelLocalBufferingWatchdog(resetNudges = true)
                             }
 
                             else -> Unit
                         }
+                    } else {
+                        cancelLocalBufferingWatchdog(resetNudges = true)
                     }
                 }
 
@@ -1680,6 +2214,18 @@ class CS3IPlayer : IPlayer {
                             exoPlayer?.prepare()
                         }
 
+                        // If a cached chunk/segment got corrupted on disk, evict the bad span(s) around
+                        // the current playhead and seamlessly re-download fresh data from upstream.
+                        DataStoreHelper.unlimitedMode &&
+                            unlimitedPrefetchSession?.evictCorruptedChunkAtPlayhead(
+                                exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L,
+                                error
+                            ) == true -> {
+                            val resumePos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
+                            exoPlayer?.seekTo(resumePos)
+                            exoPlayer?.prepare()
+                            exoPlayer?.play()
+                        }
 
                         else -> {
                             event(ErrorEvent(error))
@@ -1816,6 +2362,14 @@ class CS3IPlayer : IPlayer {
 
             subtitleHelper.setActiveSubtitles(activeSubtitles.toSet())
             loadExo(context, listOf(MediaItemSlice(mediaItem, Long.MIN_VALUE)), subSources)
+            val fileBytes = data.id?.let { id ->
+                VideoDownloadManager.getDownloadFileInfo(context, id)?.fileLength
+            } ?: try {
+                context.contentResolver.openAssetFileDescriptor(data.uri, "r")?.use { it.length } ?: 0L
+            } catch (_: Throwable) {
+                0L
+            }
+            UnlimitedVideoCacheManager.publishOfflineDownloadedSnapshot(fileBytes)
         } catch (t: Throwable) {
             Log.e(TAG, "loadOfflinePlayer error", t)
             event(ErrorEvent(t))
@@ -1895,6 +2449,9 @@ class CS3IPlayer : IPlayer {
 
     @MainThread
     private fun loadTorrent(context: Context, link: ExtractorLink) {
+        torrentConnecting = true
+        latestTorrentStatus = null
+        currentLink = link
         ioSafe {
             // we check exoPlayer a lot here, and that is because we don't want to load exo after
             // the user has left the player, in the case that the user click back when this is
@@ -1908,6 +2465,7 @@ class CS3IPlayer : IPlayer {
                     if (exoPlayer == null) return@runOnMainThread
                     releasePlayer()
                     if (hash != null) {
+                        Torrent.activePlaybackHash = hash
                         torrentEventLooper(hash)
                     }
                     loadOnlinePlayer(context, newLink)
@@ -1928,39 +2486,9 @@ class CS3IPlayer : IPlayer {
                 ExtractorLinkType.DASH -> MimeTypes.APPLICATION_MPD
                 ExtractorLinkType.VIDEO -> MimeTypes.VIDEO_MP4
                 ExtractorLinkType.TORRENT, ExtractorLinkType.MAGNET -> {
-                    // we check settings first, todo cleanup
-                    val default = TvType.entries.toTypedArray()
-                        .sorted()
-                        .filter { it != TvType.NSFW }
-                        .map { it.ordinal }
-
-                    val defaultSet = default.map { it.toString() }.toSet()
-                    val currentPrefMedia = try {
-                        PreferenceManager.getDefaultSharedPreferences(context)
-                            .getStringSet(
-                                context.getString(R.string.prefer_media_type_key),
-                                defaultSet
-                            )
-                            ?.mapNotNull { it.toIntOrNull() ?: return@mapNotNull null }
-                    } catch (_: Throwable) {
-                        null
-                    } ?: default
-
-                    if (!currentPrefMedia.contains(TvType.Torrent.ordinal)) {
-                        val errorMessage = context.getString(R.string.torrent_preferred_media)
-                        event(ErrorEvent(ErrorLoadingException(errorMessage)))
-                        return
-                    }
-
-                    if (Torrent.hasAcceptedTorrentForThisSession == false) {
-                        val errorMessage = context.getString(R.string.torrent_not_accepted)
-                        event(ErrorEvent(ErrorLoadingException(errorMessage)))
-                        return
-                    }
-                    // load the initial UI, we require an exoPlayer to be alive
+                    // Play torrents directly without confirmation dialog.
+                    Torrent.hasAcceptedTorrentForThisSession = true
                     if (!retry) {
-                        // this causes a *bug* that restarts all torrents from 0
-                        // but I would call this a feature
                         releasePlayer()
                         loadExo(context, listOf(), listOf())
                     }
@@ -1970,47 +2498,16 @@ class CS3IPlayer : IPlayer {
                             isPlaying = CSPlayerLoading.IsBuffering
                         )
                     )
-
-                    if (Torrent.hasAcceptedTorrentForThisSession == true) {
-                        loadTorrent(context, link)
-                        return
-                    }
-
-                    val builder: AlertDialog.Builder = AlertDialog.Builder(context)
-
-                    val dialogClickListener =
-                        DialogInterface.OnClickListener { _, which ->
-                            when (which) {
-                                DialogInterface.BUTTON_POSITIVE -> {
-                                    Torrent.hasAcceptedTorrentForThisSession = true
-                                    loadTorrent(context, link)
-                                }
-
-                                DialogInterface.BUTTON_NEGATIVE -> {
-                                    Torrent.hasAcceptedTorrentForThisSession = false
-                                    val errorMessage =
-                                        context.getString(R.string.torrent_not_accepted)
-                                    event(ErrorEvent(ErrorLoadingException(errorMessage)))
-                                }
-                            }
-                        }
-
-                    builder.setTitle(R.string.play_torrent_button)
-                        .setMessage(R.string.torrent_info)
-                        // Ensure that the user will not accidentally start a torrent session.
-                        .setCancelable(false).setOnCancelListener {
-                            val errorMessage = context.getString(R.string.torrent_not_accepted)
-                            event(ErrorEvent(ErrorLoadingException(errorMessage)))
-                        }
-                        .setPositiveButton(R.string.ok, dialogClickListener)
-                        .setNegativeButton(R.string.go_back, dialogClickListener)
-                        .show().setDefaultFocus()
-
+                    loadTorrent(context, link)
                     return
                 }
             }
 
             currentLink = link
+            if (!isTorrentStreamUrl(link.url)) {
+                latestTorrentStatus = null
+                torrentConnecting = false
+            }
 
             if (ignoreSSL) {
                 // Disables ssl check
@@ -2024,16 +2521,36 @@ class CS3IPlayer : IPlayer {
             }
 
 
+            // Stable cache key for progressive VOD in Unlimited Mode so providers that rotate
+            // signed/expiring URL tokens (or dynamic Torrentio seeder counts) on restart still
+            // hit 100% of the existing disk cache when reopening the same video.
+            val offlineCachedKey = link.headers[UnlimitedVideoCacheManager.HEADER_CACHED_KEY]
+            val isOfflineCachedLink = offlineCachedKey != null &&
+                link.url.startsWith(UnlimitedVideoCacheManager.OFFLINE_CACHE_URL_PREFIX)
+            val stableProgressiveCacheKey = when {
+                isOfflineCachedLink -> offlineCachedKey
+                DataStoreHelper.unlimitedMode && link.type == ExtractorLinkType.VIDEO ->
+                    UnlimitedVideoCacheManager.resolveProgressiveCacheKey(
+                        context = context,
+                        epId = activeStableEpisodeId,
+                        source = link.source,
+                        name = link.name,
+                        quality = link.quality,
+                    )
+                else -> null
+            }
+
             val mediaItems = when (link) {
-                is ExtractorLinkPlayList -> link.playlist.map {
-                    MediaItemSlice(getMediaItem(mime, it.url), it.durationUs)
+                is ExtractorLinkPlayList -> link.playlist.mapIndexed { idx, item ->
+                    val sliceKey = stableProgressiveCacheKey?.let { "$it|i=$idx" }
+                    MediaItemSlice(getMediaItem(mime, item.url, sliceKey), item.durationUs)
                 }
 
                 is DrmExtractorLink -> {
                     listOf(
                         // Single sliced list with unset length
                         MediaItemSlice(
-                            getMediaItem(mime, link.url), Long.MIN_VALUE,
+                            getMediaItem(mime, link.url, stableProgressiveCacheKey), Long.MIN_VALUE,
                             drm = DrmMetadata(
                                 kid = link.kid,
                                 key = link.key,
@@ -2048,7 +2565,7 @@ class CS3IPlayer : IPlayer {
 
                 else -> listOf(
                     // Single sliced list with unset length
-                    MediaItemSlice(getMediaItem(mime, link.url), Long.MIN_VALUE)
+                    MediaItemSlice(getMediaItem(mime, link.url, stableProgressiveCacheKey), Long.MIN_VALUE)
                 )
             }
 
@@ -2059,15 +2576,26 @@ class CS3IPlayer : IPlayer {
                 playbackPosition = TIME_UNSET
             }
 
-            val provider = getApiFromNameNull(link.source)
+            val provider = if (isOfflineCachedLink) null else getApiFromNameNull(link.source)
             val interceptor: Interceptor? = provider?.getVideoInterceptor(link)
 
             val onlineSourceFactory =
                 createVideoSource(
                     link = link,
-                    engine = tryCreateEngine(context, simpleCacheSize),
+                    // In Unlimited Mode use isolated OkHttp playback pool to bypass Cronet's 6-socket HTTP/1.1 cap
+                    engine = if (DataStoreHelper.unlimitedMode) null else tryCreateEngine(context, simpleCacheSize),
                     interceptor = interceptor
                 )
+
+            if (DataStoreHelper.unlimitedMode && !isOfflineCachedLink) {
+                val (prefetchFactory, callTracker) = createPrefetchVideoSource(link, interceptor)
+                activeUnlimitedUpstreamFactory = prefetchFactory
+                activeUnlimitedCallTracker = callTracker
+            } else {
+                activeUnlimitedUpstreamFactory = null
+                activeUnlimitedCallTracker = null
+            }
+            activeExternalAudioKeys = link.audioTracks.map { it.url }.toSet()
 
             val offlineSourceFactory = context.createOfflineSource()
 
@@ -2097,6 +2625,19 @@ class CS3IPlayer : IPlayer {
             Log.e(TAG, "loadOnlinePlayer error", t)
             event(ErrorEvent(t))
         }
+    }
+
+    fun applyUnlimitedModeToggle(context: Context, enabled: Boolean) {
+        if (DataStoreHelper.unlimitedMode == enabled) return
+        DataStoreHelper.unlimitedMode = enabled
+        val link = currentLink ?: return
+        // Don't reload synthetic 100%-cached offline links when toggling Unlimited Mode off
+        if (link.url.startsWith(UnlimitedVideoCacheManager.OFFLINE_CACHE_URL_PREFIX)) return
+        val resumePos = exoPlayer?.currentPosition?.coerceAtLeast(0L)
+        if (resumePos != null && resumePos > 0L) {
+            playbackPosition = resumePos
+        }
+        reloadPlayer(context)
     }
 
     override fun reloadPlayer(context: Context) {

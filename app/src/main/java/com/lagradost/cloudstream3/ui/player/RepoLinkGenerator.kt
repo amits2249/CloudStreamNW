@@ -152,7 +152,7 @@ class RepoLinkGenerator(
         )
 
         synchronized(currentCache) {
-            currentCache.saturated = currentCache.linkCache.isNotEmpty()
+            currentCache.saturated = result && currentCache.linkCache.isNotEmpty()
             currentCache.lastCachedTimestamp = unixTime
         }
 

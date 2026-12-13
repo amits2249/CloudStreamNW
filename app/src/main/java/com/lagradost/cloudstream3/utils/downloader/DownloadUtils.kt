@@ -2,6 +2,7 @@ package com.lagradost.cloudstream3.utils.downloader
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.util.LruCache
 import androidx.core.graphics.drawable.toBitmap
 import coil3.Extras
 import coil3.SingletonImageLoader
@@ -24,13 +25,13 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** Separate object with helper functions for the downloader */
 object DownloadUtils {
-    private val cachedBitmaps = ConcurrentHashMap<String, Bitmap>()
+    private val cachedBitmaps = object : LruCache<String, Bitmap>(16) {}
     internal fun Context.getImageBitmapFromUrl(
         url: String,
         headers: Map<String, String>? = null
     ): Bitmap? = safe {
-        cachedBitmaps[url]?.let {
-            return@safe it
+        synchronized(cachedBitmaps) {
+            cachedBitmaps.get(url)?.let { if (!it.isRecycled) return@safe it }
         }
 
         val imageLoader = SingletonImageLoader.get(this)
@@ -51,7 +52,9 @@ object DownloadUtils {
         }
 
         bitmap?.let {
-            cachedBitmaps.putIfAbsent(url, it)
+            synchronized(cachedBitmaps) {
+                cachedBitmaps.put(url, it)
+            }
         }
 
         return@safe bitmap

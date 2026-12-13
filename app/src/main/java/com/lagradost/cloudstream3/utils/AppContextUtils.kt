@@ -223,10 +223,12 @@ object AppContextUtils {
         description: String
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val importance = NotificationManager.IMPORTANCE_DEFAULT
+            val importance = NotificationManager.IMPORTANCE_LOW
             val channel =
                 NotificationChannel(channelId, channelName, importance).apply {
                     this.description = description
+                    setSound(null, null)
+                    enableVibration(false)
                 }
 
             // Register the channel with the system.
@@ -471,11 +473,18 @@ object AppContextUtils {
         val hasUniversal = langs.contains(AllLanguagesName)
         val allApis =
             apis.filter { api -> (hasUniversal || langs.contains(api.lang)) && (api.hasMainPage || !hasHomePageIsRequired) }
-        return if (currentPrefMedia.isEmpty()) {
-            allApis
+
+        if (DataStoreHelper.isLightMode) {
+            return allApis.filter { api -> api.supportedTypes.contains(TvType.NSFW) }
+        }
+
+        val normalApis = allApis.filterNot { api -> api.supportedTypes.contains(TvType.NSFW) }
+        val normalPrefMedia = currentPrefMedia.filter { it != TvType.NSFW.ordinal }
+        return if (normalPrefMedia.isEmpty()) {
+            normalApis
         } else {
             // Filter API depending on preferred media type
-            allApis.filter { api -> api.supportedTypes.any { currentPrefMedia.contains(it.ordinal) } }
+            normalApis.filter { api -> api.supportedTypes.any { normalPrefMedia.contains(it.ordinal) } }
         }
     }
 

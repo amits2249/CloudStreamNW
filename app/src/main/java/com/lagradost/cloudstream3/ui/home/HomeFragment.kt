@@ -37,6 +37,7 @@ import com.lagradost.cloudstream3.APIHolder.getApiFromNameNull
 import com.lagradost.cloudstream3.AllLanguagesName
 import com.lagradost.cloudstream3.CommonActivity.showToast
 import com.lagradost.cloudstream3.MainAPI
+import com.lagradost.cloudstream3.MainActivity
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.TvType
@@ -77,6 +78,7 @@ import com.lagradost.cloudstream3.utils.BackPressedCallbackHelper
 import com.lagradost.cloudstream3.utils.BackPressedCallbackHelper.attachBackPressedCallback
 import com.lagradost.cloudstream3.utils.BackPressedCallbackHelper.detachBackPressedCallback
 import com.lagradost.cloudstream3.utils.Coroutines.ioSafe
+import com.lagradost.cloudstream3.utils.Coroutines.runOnMainThread
 import com.lagradost.cloudstream3.utils.DataStoreHelper
 import com.lagradost.cloudstream3.utils.EmptyEvent
 import com.lagradost.cloudstream3.utils.SubtitleHelper.getFlagFromIso
@@ -87,6 +89,7 @@ import com.lagradost.cloudstream3.utils.UIHelper.getSpanCount
 import com.lagradost.cloudstream3.utils.UIHelper.navigate
 import com.lagradost.cloudstream3.utils.UIHelper.popupMenuNoIconsAndNoStringRes
 import com.lagradost.cloudstream3.utils.UIHelper.toPx
+import java.io.File
 
 private const val TAG = "HomeFragment"
 
@@ -382,7 +385,10 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
         }
 
         fun Context.selectHomepage(selectedApiName: String?, callback: (String) -> Unit) {
-            val validAPIs = filterProviderByPreferredMedia().toMutableList()
+            val hiddenChannelNames = DataStoreHelper.hiddenChannels.toHashSet()
+            val validAPIs = filterProviderByPreferredMedia()
+                .filter { it.name !in hiddenChannelNames }
+                .toMutableList()
 
             validAPIs.add(0, randomApi)
             validAPIs.add(0, noneApi)
@@ -409,7 +415,11 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                 var currentApiName = selectedApiName
 
                 var currentValidApis: MutableList<MainAPI> = mutableListOf()
-                val preSelectedTypes = DataStoreHelper.homePreference.toMutableList()
+                val preSelectedTypes = if (DataStoreHelper.isLightMode) {
+                    mutableListOf(TvType.NSFW)
+                } else {
+                    DataStoreHelper.homePreference.toMutableList()
+                }
 
                 binding.cancelBtt.setOnClickListener {
                     dialog.dismissSafe()
@@ -423,6 +433,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                 }
 
                 var pinnedphashset = DataStoreHelper.pinnedProviders.toHashSet()
+                var refreshList: () -> Unit = {}
 
                 val listView = dialog.findViewById<ListView>(R.id.listview1)
 
@@ -440,6 +451,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                         val titleText = view.findViewById<TextView>(R.id.text1)
                         val pinIcon = view.findViewById<ImageView>(R.id.pinicon)
                         val settingsIcon = view.findViewById<ImageView>(R.id.action_settings)
+                        val deleteIcon = view.findViewById<ImageView>(R.id.action_delete)
 
                         val name = getItem(position)
                         titleText?.text = name
@@ -448,7 +460,8 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                             pinnedphashset.contains(providerApi.name)
                         pinIcon.visibility = if (isPinned) View.VISIBLE else View.GONE
 
-                        val pluginInstance = providerApi.sourcePlugin?.let { PluginManager.plugins[it] } as? Plugin
+                        val pluginPath = providerApi.sourcePlugin
+                        val pluginInstance = pluginPath?.let { PluginManager.plugins[it] } as? Plugin
                         val isDownloadedPluginWithSettings = pluginInstance?.openSettings != null && !isLayout(TV)
 
                         settingsIcon.visibility = if (isDownloadedPluginWithSettings) View.VISIBLE else View.GONE
@@ -461,6 +474,79 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                                     logError(e)
                                 }
                             }
+                        } else {
+                            settingsIcon.setOnClickListener(null)
+                        }
+
+                        val canDelete = !pluginPath.isNullOrBlank() &&
+                            providerApi != noneApi &&
+                            providerApi != randomApi &&
+                            !isLayout(TV) &&
+                            File(pluginPath).exists()
+
+                        deleteIcon.visibility = if (canDelete) View.VISIBLE else View.GONE
+                        if (canDelete) {
+                            deleteIcon.setOnClickListener {
+                                val sharedChannels = validAPIs
+                                    .filter { it.sourcePlugin == pluginPath }
+                                    .map { it.name }
+                                val isShared = sharedChannels.size > 1
+                                val message = if (isShared) {
+                                    "Remove \"${providerApi.name}\" from your channels? The other ${sharedChannels.size - 1} channel(s) from the same extension stay."
+                                } else {
+                                    "Delete \"${providerApi.name}\" extension?"
+                                }
+                                AlertDialog.Builder(this@selectHomepage, R.style.AlertDialogCustom)
+                                    .setTitle("Delete ${providerApi.name}?")
+                                    .setMessage(message)
+                                    .setPositiveButton(R.string.delete) { _, _ ->
+                                        if (isShared) {
+                                            // Only hide this one channel; file stays because siblings still use it
+                                            DataStoreHelper.hiddenChannels =
+                                                (DataStoreHelper.hiddenChannels.toSet() + providerApi.name).toTypedArray()
+                                            DataStoreHelper.pinnedProviders = DataStoreHelper.pinnedProviders
+                                                .filterNot { it == providerApi.name }.toTypedArray()
+                                            validAPIs.removeAll { it.name == providerApi.name }
+                                            if (currentApiName == providerApi.name || selectedApiName == providerApi.name) {
+                                                currentApiName = randomApi.name
+                                                callback(randomApi.name)
+                                            }
+                                            refreshList()
+                                            showToast(R.string.plugin_deleted, Toast.LENGTH_SHORT)
+                                            return@setPositiveButton
+                                        }
+                                        ioSafe {
+                                            val deleted = PluginManager.deletePlugin(File(pluginPath))
+                                            runOnMainThread {
+                                                if (deleted) {
+                                                    val removedNames = validAPIs
+                                                        .filter { it.sourcePlugin == pluginPath }
+                                                        .map { it.name }
+                                                        .toSet()
+                                                    validAPIs.removeAll { it.sourcePlugin == pluginPath }
+                                                    if (removedNames.isNotEmpty()) {
+                                                        val updatedPins = DataStoreHelper.pinnedProviders
+                                                            .filterNot { it in removedNames }
+                                                        DataStoreHelper.pinnedProviders = updatedPins.toTypedArray()
+                                                    }
+                                                    MainActivity.afterPluginsLoadedEvent.invoke(false)
+                                                    if (currentApiName in removedNames || selectedApiName in removedNames) {
+                                                        currentApiName = randomApi.name
+                                                        callback(randomApi.name)
+                                                    }
+                                                    refreshList()
+                                                    showToast(R.string.plugin_deleted, Toast.LENGTH_SHORT)
+                                                } else {
+                                                    showToast("Failed to delete extension", Toast.LENGTH_SHORT)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .setNegativeButton(R.string.cancel, null)
+                                    .show()
+                            }
+                        } else {
+                            deleteIcon.setOnClickListener(null)
                         }
 
                         return view
@@ -471,9 +557,10 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
 
                 listView?.setOnItemClickListener { _, _, i, _ ->
                     if (currentValidApis.isNotEmpty()) {
-                        currentApiName = currentValidApis[i].name
+                        val chosen = currentValidApis[i].name
+                        currentApiName = chosen
                         //to switch to apply simply remove this
-                        currentApiName.let(callback)
+                        callback(chosen)
                         dialog.dismissSafe()
                     }
                 }
@@ -523,6 +610,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                     arrayAdapter.addAll(names)
                     arrayAdapter.notifyDataSetChanged()
                 }
+                refreshList = ::updateList
                 // pin provider on hold
                 listView?.setOnItemLongClickListener { _, _, i, _ ->
                     if (currentValidApis.isNotEmpty() && i > 1) {
@@ -669,6 +757,11 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
 
         // Fix grid
         configEvent.invoke()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        context?.let { HomeStorageManager.refresh(it) }
     }
 
     @SuppressLint("SetTextI18n")

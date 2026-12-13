@@ -66,7 +66,9 @@ object SettingsProvidersScreen : SearchableSettings {
             title = stringResource(R.string.preferred_media_settings),
             icon = painterResource(R.drawable.movie_edit_24px),
             preference = settings.provider.preferredMedia,
-            entries = TvType.entries.associate {
+            entries = TvType.entries
+                .filter { it != TvType.NSFW }
+                .associate {
                     it.ordinal.toString() to stringResource(it.toStringRes())
                 }),
             Preference.PreferenceItem.MultiSelectListPreference(

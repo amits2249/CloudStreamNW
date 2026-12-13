@@ -16,6 +16,7 @@ import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.MainActivity
 import com.lagradost.cloudstream3.SearchResponse
+import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.amap
 import com.lagradost.cloudstream3.mvvm.Resource
 import com.lagradost.cloudstream3.mvvm.debugAssert
@@ -516,12 +517,19 @@ class HomeViewModel : ViewModel() {
                 return@ioSafe
             }
 
-            val api = getApiFromNameNull(preferredApiName)
+            val rawApi = getApiFromNameNull(preferredApiName)
+            val api = rawApi?.takeIf { candidate ->
+                if (DataStoreHelper.isLightMode) {
+                    candidate.supportedTypes.contains(TvType.NSFW)
+                } else {
+                    !candidate.supportedTypes.contains(TvType.NSFW)
+                }
+            }
             if (preferredApiName == noneApi.name) {
                 // just set to random
                 if (fromUI) DataStoreHelper.currentHomePage = noneApi.name
                 loadAndCancel(noneApi)
-            } else if (preferredApiName == randomApi.name) {
+            } else if (preferredApiName == randomApi.name || (rawApi == null && preferredApiName == null)) {
                 // randomize the api, if none exist like if not loaded or not installed
                 // then use nothing
                 val validAPIs = context?.filterProviderByPreferredMedia()
@@ -533,9 +541,13 @@ class HomeViewModel : ViewModel() {
                     if (fromUI) DataStoreHelper.currentHomePage = apiRandom.name
                 }
             } else if (api == null) {
-                // API is not found aka not loaded or removed, post the loading
-                // progress if waiting for plugins, otherwise nothing
-                if (PluginManager.loadedOnlinePlugins || PluginManager.isSafeMode()) {
+                // API is not found or does not belong to the active mode (Light Mode vs Normal)
+                val validAPIs = context?.filterProviderByPreferredMedia()
+                if (!validAPIs.isNullOrEmpty() && (rawApi != null || PluginManager.loadedOnlinePlugins || PluginManager.isSafeMode())) {
+                    val fallbackApi = validAPIs.first()
+                    DataStoreHelper.currentHomePage = fallbackApi.name
+                    loadAndCancel(fallbackApi)
+                } else if (PluginManager.loadedOnlinePlugins || PluginManager.isSafeMode()) {
                     loadAndCancel(noneApi)
                 } else {
                     _page.postValue(Resource.Loading())

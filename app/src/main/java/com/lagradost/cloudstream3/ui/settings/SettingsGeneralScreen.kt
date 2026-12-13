@@ -31,6 +31,7 @@ import com.lagradost.cloudstream3.ui.settings.SettingsFragmentScreen.launchSafe
 import com.lagradost.cloudstream3.ui.settings.SettingsProvidersScreen.toStringRes
 import com.lagradost.cloudstream3.utils.BatteryOptimizationChecker.isAppRestricted
 import com.lagradost.cloudstream3.utils.BatteryOptimizationChecker.showRequestIgnoreBatteryOptDialog
+import com.lagradost.cloudstream3.utils.DataStoreHelper
 import com.lagradost.cloudstream3.utils.SubtitleHelper.fromTagToLanguageName
 import com.lagradost.cloudstream3.utils.SubtitleHelper.getNameNextToFlagEmoji
 import com.lagradost.cloudstream4.AppSettings
@@ -142,24 +143,36 @@ object SettingsGeneralScreen : SearchableSettings {
                     title = stringResource(R.string.preferred_media_settings),
                     icon = painterResource(R.drawable.movie_edit_24px),
                     preference = settings.provider.preferredMedia,
-                    entries = TvType.entries.associate {
-                        it.ordinal.toString() to stringResource(it.toStringRes())
-                    }
+                    entries = TvType.entries
+                        .filter { it != TvType.NSFW }
+                        .associate {
+                            it.ordinal.toString() to stringResource(it.toStringRes())
+                        }
                         // Ok this looks strange af, but we do this to avoid double movie
                         .toPersistentMap().remove(TvType.AnimeMovie.ordinal.toString()), onValueChanged = { diff ->
-                        if(diff.contains(TvType.Movie.ordinal.toString())) {
-                            settings.provider.preferredMedia.set(diff + TvType.AnimeMovie.ordinal.toString())
+                        val cleaned = diff - TvType.NSFW.ordinal.toString()
+                        if(cleaned.contains(TvType.Movie.ordinal.toString())) {
+                            settings.provider.preferredMedia.set(cleaned + TvType.AnimeMovie.ordinal.toString())
                         } else {
-                            settings.provider.preferredMedia.set(diff - TvType.AnimeMovie.ordinal.toString())
+                            settings.provider.preferredMedia.set(cleaned - TvType.AnimeMovie.ordinal.toString())
                         }
                         return@MultiSelectListPreference false
                     }),
-                    Preference.PreferenceItem.SwitchPreference(
-                        title = stringResource(R.string.enable_nsfw_on_providers),
-                        subtitle = stringResource(R.string.apply_on_restart),
-                        icon = painterResource(R.drawable.outline_18_up_rating_24),
-                        preference = settings.provider.enableNsfwOnProviders
-                    ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = settings.security.nsfwMode,
+                    title = stringResource(R.string.nsfw),
+                    subtitle = stringResource(R.string.nsfw_mode_summary),
+                    icon = painterResource(R.drawable.ic_outline_account_circle_24),
+                    onValueChanged = { enabled ->
+                        if (!enabled && DataStoreHelper.isLightMode) {
+                            DataStoreHelper.setAccount(
+                                DataStoreHelper.getDefaultAccount(context),
+                                showToast = false
+                            )
+                        }
+                        true
+                    }
+                ),
             )),
 
             Preference.PreferenceGroup(
@@ -175,6 +188,12 @@ object SettingsGeneralScreen : SearchableSettings {
                             // system.
                             selectFileSelector.launchSafe(Uri.EMPTY)
                         },
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        icon = painterResource(R.drawable.arrow_and_edge_24px),
+                        preference = settings.general.multiThreadDownloads,
+                        title = stringResource(R.string.multi_thread_downloads_title),
+                        subtitle = stringResource(R.string.multi_thread_downloads_desc),
                     ),
                     Preference.PreferenceItem.SliderPreference(
                         icon = painterResource(R.drawable.arrow_or_edge_24px),

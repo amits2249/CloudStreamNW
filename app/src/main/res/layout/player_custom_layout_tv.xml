@@ -942,6 +942,20 @@
                             android:scaleType="centerCrop" />
                     </FrameLayout>
 
+                    <com.lagradost.cloudstream3.ui.player.UnlimitedCacheBarView
+                        android:id="@+id/unlimited_cache_bar"
+                        android:layout_width="0dp"
+                        android:layout_height="2dp"
+                        android:layout_marginStart="13dp"
+                        android:layout_marginEnd="13dp"
+                        android:translationY="2dp"
+                        android:visibility="gone"
+                        app:layout_constraintBottom_toBottomOf="@id/exo_progress"
+                        app:layout_constraintEnd_toEndOf="@id/exo_progress"
+                        app:layout_constraintStart_toStartOf="@id/exo_progress"
+                        app:layout_constraintTop_toTopOf="@id/exo_progress"
+                        tools:visibility="visible" />
+
                     <com.lagradost.cloudstream3.ui.player.live.LivePreviewTimeBar
                         android:id="@id/exo_progress"
                         android:layout_width="0dp"
@@ -1052,6 +1066,7 @@
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/player_skip_op"
                             style="@style/VideoButtonTV"
+                            android:visibility="gone"
                             android:nextFocusLeft="@id/player_pause_play"
                             android:nextFocusRight="@id/player_skip_episode"
                             android:nextFocusUp="@id/player_pause_play"
@@ -1062,7 +1077,7 @@
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/player_skip_episode"
                             style="@style/VideoButtonTV"
-                            android:nextFocusLeft="@id/player_skip_op"
+                            android:nextFocusLeft="@id/player_stats_btt"
                             android:nextFocusRight="@id/player_resize_btt"
                             android:nextFocusUp="@id/player_pause_play"
                             android:nextFocusDown="@id/player_resize_btt"
@@ -1131,11 +1146,31 @@
                             android:id="@+id/player_compressor_btt"
                             style="@style/VideoButtonTV"
                             android:nextFocusLeft="@id/player_tracks_btt"
-                            android:nextFocusRight="@id/player_skip_op"
+                            android:nextFocusRight="@id/player_frame_gen_btt"
                             android:nextFocusUp="@id/player_pause_play"
-                            android:nextFocusDown="@id/player_skip_op"
+                            android:nextFocusDown="@id/player_frame_gen_btt"
                             android:text="@string/compressor"
                             app:icon="@drawable/ic_compressor_24" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/player_frame_gen_btt"
+                            style="@style/VideoButtonTV"
+                            android:nextFocusLeft="@id/player_compressor_btt"
+                            android:nextFocusRight="@id/player_stats_btt"
+                            android:nextFocusUp="@id/player_pause_play"
+                            android:nextFocusDown="@id/player_stats_btt"
+                            android:text="Frame Gen"
+                            app:icon="@drawable/high_res_24px" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/player_stats_btt"
+                            style="@style/VideoButtonTV"
+                            android:nextFocusLeft="@id/player_frame_gen_btt"
+                            android:nextFocusRight="@id/player_skip_episode"
+                            android:nextFocusUp="@id/player_pause_play"
+                            android:nextFocusDown="@id/player_skip_episode"
+                            android:text="@string/stats_for_nerds"
+                            app:icon="@drawable/ic_stats_for_nerds_24" />
                     </LinearLayout>
                 </HorizontalScrollView>
             </LinearLayout>

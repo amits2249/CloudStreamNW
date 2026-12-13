@@ -490,6 +490,12 @@ fun List<SearchResponse>.toNewSearchResponseList(hasNext: Boolean? = null) : Sea
     return newSearchResponseList(this, hasNext)
 }
 
+/** Shared runtime flag indicating whether the dedicated Light Mode profile is active. */
+object LightModeState {
+    @kotlin.concurrent.Volatile
+    var isActive: Boolean = false
+}
+
 /**Every provider will **not** have try catch built in, so handle exceptions when calling these functions*/
 abstract class MainAPI {
     companion object {

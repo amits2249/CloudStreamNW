@@ -85,8 +85,15 @@ import com.lagradost.cloudstream3.ui.player.source_priority.ProfileSettings
 import com.lagradost.cloudstream3.ui.player.source_priority.QualityDataHelper
 import com.lagradost.cloudstream3.ui.player.source_priority.QualityDataHelper.getLinkPriority
 import com.lagradost.cloudstream3.ui.player.source_priority.QualityProfileDialog
+import com.lagradost.cloudstream3.LoadResponse.Companion.isMovie
 import com.lagradost.cloudstream3.ui.result.ACTION_CLICK_DEFAULT
+import com.lagradost.cloudstream3.ui.result.ACTION_DOWNLOAD_EPISODE
+import com.lagradost.cloudstream3.ui.result.ACTION_DOWNLOAD_MIRROR
 import com.lagradost.cloudstream3.ui.result.EpisodeAdapter
+import com.lagradost.cloudstream3.ui.result.getId
+import com.lagradost.cloudstream3.utils.downloader.DownloadObjects
+import com.lagradost.cloudstream3.utils.downloader.DownloadQueueManager
+import com.lagradost.cloudstream3.utils.downloader.VideoDownloadManager
 import com.lagradost.cloudstream3.ui.result.FOCUS_SELF
 import com.lagradost.cloudstream3.ui.result.ResultEpisode
 import com.lagradost.cloudstream3.ui.result.ResultFragment
@@ -509,8 +516,15 @@ class GeneratorPlayer : FullScreenPlayer() {
         }
     }
 
+    private var waitingForNextMirror: Boolean = false
+    private var refreshOpenSourceDialog: (() -> Unit)? = null
+    private var deferredStartJob: kotlinx.coroutines.Job? = null
+
     private fun loadLink(link: VideoLink?, sameEpisode: Boolean) {
         if (link == null) return
+        deferredStartJob?.cancel()
+        deferredStartJob = null
+        waitingForNextMirror = false
         isPlayerActive.set(true)
         // manage UI
         binding?.playerLoadingOverlay?.isVisible = false
@@ -539,6 +553,31 @@ class GeneratorPlayer : FullScreenPlayer() {
         context?.let { ctx ->
             val (url, uri) = link
             val subtitles = viewModel.state.subtitles
+            val csPlayer = player as? CS3IPlayer
+            csPlayer?.activeStableEpisodeId = viewModel.state.generatorState?.id
+            val metaEp = currentMeta as? ResultEpisode
+            val resp = viewModel.state.generatorState?.response
+            if (metaEp != null) {
+                UnlimitedVideoCacheManager.saveEpisodeDataMeta(ctx, metaEp)
+                val fullEpList = allMeta
+                if (!fullEpList.isNullOrEmpty() && fullEpList.size > 1) {
+                    val pId = resp?.getId() ?: metaEp.parentId
+                    ioSafe { UnlimitedVideoCacheManager.saveEpisodeListForShow(pId, fullEpList) }
+                }
+                csPlayer?.activeExportInfo = UnlimitedVideoCacheManager.ExportEpisodeInfo(
+                    episode = metaEp,
+                    resultName = resp?.name ?: metaEp.headerName,
+                    resultUrl = resp?.url ?: metaEp.data,
+                    resultPoster = resp?.posterUrl ?: metaEp.poster,
+                    resultType = resp?.type ?: metaEp.tvType,
+                    resultId = resp?.getId() ?: metaEp.parentId,
+                    apiName = resp?.apiName ?: metaEp.apiName,
+                    isMovie = resp?.isMovie() ?: metaEp.tvType.isMovieType(),
+                    linkNameHint = url?.name ?: url?.url,
+                )
+            } else {
+                csPlayer?.activeExportInfo = null
+            }
             player.loadPlayer(
                 ctx,
                 sameEpisode,
@@ -554,6 +593,8 @@ class GeneratorPlayer : FullScreenPlayer() {
                 preview = true
             )
         }
+
+        refreshEpisodeNavigationUI()
 
         if (!sameEpisode) {
             player.addTimeStamps(emptyList()) // clear stamps
@@ -1131,6 +1172,37 @@ class GeneratorPlayer : FullScreenPlayer() {
                 var currentHiddenFooter: View? = null
                 var filteredLinks: List<DisplayLink> = emptyList()
 
+                val isOfflineCachedSession = currentSelectedLink?.first?.url
+                    ?.startsWith(UnlimitedVideoCacheManager.OFFLINE_CACHE_URL_PREFIX) == true
+                if (isOfflineCachedSession && viewModel.state.links.size <= 1) {
+                    val loadOnlineFooter: TextView = layoutInflater.inflate(
+                        R.layout.sort_bottom_footer_add_choice, null
+                    ) as TextView
+                    loadOnlineFooter.text = "Load online sources"
+                    loadOnlineFooter.setOnClickListener {
+                        shouldDismiss = false
+                        sourceDialog.dismissSafe(activity)
+                        selectSourceDialog = null
+                        isPlayerActive.set(false)
+                        viewModel.forceClearCache = true
+                        viewModel.loadLinks()
+                    }
+                    providerList.addFooterView(loadOnlineFooter)
+                } else {
+                    val reloadServersFooter: TextView = layoutInflater.inflate(
+                        R.layout.sort_bottom_footer_add_choice, null
+                    ) as TextView
+                    reloadServersFooter.text = "Reload all servers"
+                    reloadServersFooter.setOnClickListener {
+                        shouldDismiss = false
+                        sourceDialog.dismissSafe(activity)
+                        selectSourceDialog = null
+                        viewModel.forceClearCache = true
+                        viewModel.loadLinks()
+                    }
+                    providerList.addFooterView(reloadServersFooter)
+                }
+
                 fun refreshLinks(qualityProfile: Int) {
                     val currentLinkUsed = currentSelectedLink
                     // Always display current linkFooter
@@ -1197,8 +1269,22 @@ class GeneratorPlayer : FullScreenPlayer() {
                 }
 
                 refreshLinks(currentQualityProfile)
+                refreshOpenSourceDialog = {
+                    if (sourceDialog.isShowing) {
+                        val pickedLink = filteredLinks.getOrNull(sourceIndex)?.link
+                        refreshLinks(currentQualityProfile)
+                        if (pickedLink != null) {
+                            val newIdx = filteredLinks.indexOfFirst { it.link == pickedLink }
+                            if (newIdx >= 0) {
+                                sourceIndex = newIdx
+                                providerList.setItemChecked(newIdx, true)
+                            }
+                        }
+                    }
+                }
 
                 sourceDialog.setOnDismissListener {
+                    refreshOpenSourceDialog = null
                     if (shouldDismiss) dismiss()
                     selectSourceDialog = null
                 }
@@ -1595,6 +1681,15 @@ class GeneratorPlayer : FullScreenPlayer() {
         )
 
         if (!hasNextMirror()) {
+            // If other servers are still resolving in the background after instant start-on-first-server,
+            // wait for the next resolved server instead of kicking the user out of the player.
+            if (viewModel.state.loading is Resource.Loading) {
+                waitingForNextMirror = true
+                releasePlayer()
+                binding?.playerLoadingOverlay?.isVisible = true
+                binding?.overlayLoadingSkipButton?.isVisible = false
+                return
+            }
             viewModel.forceClearCache = true
         }
         super.playerError(exception)
@@ -1708,10 +1803,16 @@ class GeneratorPlayer : FullScreenPlayer() {
 
     private fun getNextLink(): DisplayLink? {
         val links = viewModel.state.sortLinks(currentQualityProfile)
+        val errored = viewModel.state.erroredLinks
         val currentIndex = links.indexOfFirst { it.link == currentSelectedLink }
-        val nextPotentialLink =
-            links.withIndex().firstOrNull { it.index > currentIndex && it.value.shouldUseLink }
-        return nextPotentialLink?.value
+        // First look after currentIndex, then wrap around to pick higher-priority servers
+        // that finished resolving in the background after playback already started.
+        return links.withIndex()
+            .firstOrNull { it.index > currentIndex && it.value.shouldUseLink && it.value.link !in errored }
+            ?.value
+            ?: links.firstOrNull {
+                it.shouldUseLink && it.link != currentSelectedLink && it.link !in errored
+            }
     }
 
     override fun hasNextMirror(): Boolean {
@@ -1764,8 +1865,8 @@ class GeneratorPlayer : FullScreenPlayer() {
         // Don't save livestream data
         if ((currentMeta as? ResultEpisode)?.tvType?.isLiveStream() == true) return
 
-        // Don't save NSFW data
-        if ((currentMeta as? ResultEpisode)?.tvType == TvType.NSFW) return
+        // Save NSFW watch history & resume progress when inside dedicated Light Mode
+        if ((currentMeta as? ResultEpisode)?.tvType == TvType.NSFW && !DataStoreHelper.isLightMode) return
 
         if (duration <= 0L) return // idk how you achieved this, but div by zero crash
         if (!hasRequestedStamps) {
@@ -1791,7 +1892,6 @@ class GeneratorPlayer : FullScreenPlayer() {
             nextMeta
         )
 
-        var isOpVisible = false
         when (val meta = currentMeta) {
             is ResultEpisode -> {
                 if (percentage >= UPDATE_SYNC_PROGRESS_PERCENTAGE && (maxEpisodeSet
@@ -1808,24 +1908,15 @@ class GeneratorPlayer : FullScreenPlayer() {
                         }
                     }
                 }
-
-                if (meta.tvType.isAnimeOp()) isOpVisible = percentage < SKIP_OP_VIDEO_PERCENTAGE
             }
         }
 
-        playerBinding?.playerSkipOp?.isVisible = isOpVisible
-
-        when {
-            isLayout(PHONE) ->
-                playerBinding?.playerSkipEpisode?.isVisible =
-                    !isOpVisible && viewModel.hasNextEpisode() == true
-
-            else -> {
-                val hasNextEpisode = viewModel.hasNextEpisode() == true
-                playerBinding?.playerGoForward?.isVisible = hasNextEpisode
-                playerBinding?.playerGoForwardRoot?.isVisible = hasNextEpisode
-            }
-
+        val hasNextEpisode = viewModel.hasNextEpisode() == true
+        playerBinding?.playerSkipOp?.isVisible = false
+        playerBinding?.playerSkipEpisode?.isVisible = hasNextEpisode
+        if (!isLayout(PHONE)) {
+            playerBinding?.playerGoForward?.isVisible = hasNextEpisode
+            playerBinding?.playerGoForwardRoot?.isVisible = hasNextEpisode
         }
 
         if (percentage >= PRELOAD_NEXT_EPISODE_PERCENTAGE) {
@@ -2082,6 +2173,18 @@ class GeneratorPlayer : FullScreenPlayer() {
     override fun playerDimensionsLoaded(width: Int, height: Int) {
         super.playerDimensionsLoaded(width, height)
         setPlayerDimen(width to height)
+        // Persist the working online server only once playback actually succeeds (never on a failing attempt,
+        // and without reshuffling the current session's live server order).
+        if (width > 0 && height > 0) {
+            val active = currentSelectedLink
+            val onlineLink = active?.first
+            if (onlineLink != null && active !in viewModel.state.erroredLinks) {
+                val epId = viewModel.state.generatorState?.id
+                val parentId = (currentMeta as? ResultEpisode)?.parentId
+                    ?: viewModel.state.generatorState?.response?.getId()
+                DataStoreHelper.saveLastServer(epId, parentId, onlineLink)
+            }
+        }
     }
 
     private fun unwrapBundle(savedInstanceState: Bundle?) {
@@ -2313,22 +2416,213 @@ class GeneratorPlayer : FullScreenPlayer() {
         return viewModel.state.generatorState?.allMeta?.getOrNull(1) as? ResultEpisode != null
     }
 
+    private fun refreshEpisodeNavigationUI() {
+        val hasNextEp = viewModel.hasNextEpisode() == true
+        playerBinding?.playerSkipOp?.isVisible = false
+        playerBinding?.playerSkipEpisode?.isVisible = hasNextEp
+        if (!isLayout(PHONE)) {
+            playerBinding?.playerGoForward?.isVisible = hasNextEp
+            playerBinding?.playerGoForwardRoot?.isVisible = hasNextEp
+        }
+        val showEpisodes = isShowing && !isLocked && isThereEpisodes()
+        playerBinding?.playerEpisodesButtonRoot?.isVisible = showEpisodes
+        playerBinding?.playerEpisodesButton?.isVisible = showEpisodes
+    }
+
+    private var autoDownloadedNextForEpId: Int? = null
+    private var autoDownloadNextStatusMsg: String? = null
+
+    override fun onAutoDownloadNextChanged(enabled: Boolean) {
+        if (!enabled) {
+            autoDownloadNextStatusMsg = null
+            return
+        }
+        autoDownloadedNextForEpId = null
+        maybeTriggerAutoDownloadNext(UnlimitedVideoCacheManager.progressFlow.value)
+    }
+
+    override fun getAutoDownloadNextStatus(): String? {
+        if (!DataStoreHelper.autoDownloadNextEpisode) return null
+        return autoDownloadNextStatusMsg
+    }
+
+    private fun getCurrentAndNextEpisode(): Pair<ResultEpisode?, ResultEpisode?> {
+        val episodes = allMeta ?: return null to null
+        val idx = viewModel.state.generatorState?.index ?: return null to null
+        val current = episodes.getOrNull(idx)
+        val next = episodes.getOrNull(idx + 1)
+        return current to next
+    }
+
+    private fun maybeTriggerAutoDownloadNext(progress: UnlimitedVideoCacheManager.CacheProgressSnapshot) {
+        if (!DataStoreHelper.autoDownloadNextEpisode) return
+        val ctx = context ?: return
+        val (currentEp, nextEp) = getCurrentAndNextEpisode()
+        if (currentEp == null) return
+
+        val isOfflineDownload = progress.isOfflineDownload || progress.streamType.startsWith("Offline Download")
+        val currentDownloaded = isOfflineDownload ||
+            progress.autoDownloadState == UnlimitedVideoCacheManager.AutoDownloadState.DONE ||
+            VideoDownloadManager.getDownloadFileInfo(ctx, currentEp.id) != null
+
+        // Step 1: If current episode is fully cached (100%) and not yet in Downloads, save it FIRST!
+        if (!currentDownloaded && progress.isActive && progress.isComplete && !isOfflineDownload) {
+            if (progress.autoDownloadState == UnlimitedVideoCacheManager.AutoDownloadState.OFF ||
+                progress.autoDownloadState == UnlimitedVideoCacheManager.AutoDownloadState.WAITING_CACHE
+            ) {
+                if (UnlimitedVideoCacheManager.tryInstantExportCurrentEpisode(currentEp.id)) {
+                    autoDownloadNextStatusMsg = "Saving current ep first..."
+                }
+            } else if (progress.autoDownloadState == UnlimitedVideoCacheManager.AutoDownloadState.SAVING) {
+                autoDownloadNextStatusMsg = "Saving current ep (${progress.autoDownloadProgressPct}%)..."
+            }
+            return
+        }
+
+        // If Unlimited Mode is actively caching current episode (<100%) and it's not downloaded yet, wait until 100%
+        if (!currentDownloaded && DataStoreHelper.unlimitedMode && progress.isActive && !progress.isComplete) {
+            autoDownloadNextStatusMsg = "Waiting for current ep to finish caching..."
+            return
+        }
+
+        // Step 2: Current episode is downloaded (or Unlimited Mode is OFF) -> queue next episode!
+        if (nextEp == null) {
+            autoDownloadNextStatusMsg = "Saved • No next episode"
+            return
+        }
+
+        if (autoDownloadedNextForEpId == currentEp.id) return
+
+        val nextAlreadyDownloaded = VideoDownloadManager.getDownloadFileInfo(ctx, nextEp.id) != null
+        val nextAlreadyQueued = DownloadQueueManager.queue.value.any { it.id == nextEp.id } ||
+            VideoDownloadManager.currentDownloads.value.contains(nextEp.id)
+
+        autoDownloadedNextForEpId = currentEp.id
+        if (nextAlreadyDownloaded || nextAlreadyQueued) {
+            autoDownloadNextStatusMsg = "Ep ${nextEp.episode} already downloaded/queued ✓"
+            return
+        }
+
+        // Prefer the same server kind as the current episode (ignoring synthetic ⚡ Cached/Downloaded wrappers)
+        val activeLink = currentSelectedLink?.first?.takeUnless {
+            it.source == "Cached" || it.source == "Downloaded"
+        }
+        queueEpisodeDownloadFromPlayer(nextEp, preferredLink = activeLink)
+        val serverHint = activeLink?.source?.takeIf { it.isNotBlank() } ?: "auto"
+        autoDownloadNextStatusMsg = "Queued Ep ${nextEp.episode} ($serverHint)"
+    }
+
+    private fun queueEpisodeDownloadFromPlayer(
+        episode: ResultEpisode,
+        preferredLink: ExtractorLink? = currentSelectedLink?.first?.takeUnless {
+            it.source == "Cached" || it.source == "Downloaded"
+        }
+    ) {
+        // If this exact episode is currently playing and already 100% cached, export straight from disk!
+        if (UnlimitedVideoCacheManager.tryInstantExportCurrentEpisode(episode.id)) {
+            return
+        }
+        val response = viewModel.state.generatorState?.response
+        val item = DownloadObjects.DownloadQueueItem(
+            episode = episode,
+            isMovie = response?.isMovie() ?: episode.tvType.isMovieType(),
+            resultName = response?.name ?: episode.headerName,
+            resultType = response?.type ?: episode.tvType,
+            resultPoster = response?.posterUrl ?: episode.poster,
+            apiName = response?.apiName ?: episode.apiName,
+            resultId = response?.getId() ?: episode.parentId,
+            resultUrl = response?.url ?: episode.data,
+            preferredSource = preferredLink?.source,
+            preferredName = preferredLink?.name,
+            preferredType = preferredLink?.type,
+        )
+        DownloadQueueManager.addToQueue(item.toWrapper())
+        showToast("Download queued", Toast.LENGTH_SHORT)
+    }
+
+    private fun showDownloadServerPickerFromPlayer(episode: ResultEpisode) {
+        val act = activity ?: return
+        val currentEpId = (currentMeta as? ResultEpisode)?.id
+        val preloadedLinks = if (currentEpId == episode.id) {
+            viewModel.state.sortLinks(currentQualityProfile)
+                .mapNotNull { it.link.first }
+                .filter {
+                    it.source != "Cached" && it.source != "Downloaded" && it.type in LOADTYPE_INAPP_DOWNLOAD
+                }
+                .takeIf { it.isNotEmpty() }
+        } else null
+        val preloadedSubs = if (preloadedLinks != null) viewModel.state.subtitles else null
+        com.lagradost.cloudstream3.ui.download.DownloadServerPickerDialog.show(
+            activity = act,
+            episode = episode,
+            response = viewModel.state.generatorState?.response,
+            preloadedLinks = preloadedLinks,
+            preloadedSubs = preloadedSubs,
+            onPlayDownloaded = {
+                val idx = allMeta?.indexOfFirst { (it as? ResultEpisode)?.id == episode.id } ?: -1
+                if (idx >= 0) {
+                    isNextEpisode = false
+                    releasePlayer()
+                    toggleEpisodesOverlay(show = false, resumePlayback = false)
+                    viewModel.loadThisEpisode(idx)
+                } else {
+                    DownloadButtonSetup.handleDownloadClick(
+                        com.lagradost.cloudstream3.ui.download.DownloadClickEvent(
+                            com.lagradost.cloudstream3.ui.download.DOWNLOAD_ACTION_PLAY_FILE,
+                            DownloadObjects.DownloadEpisodeCached(
+                                name = episode.name,
+                                poster = episode.poster,
+                                episode = episode.episode,
+                                season = episode.season,
+                                id = episode.id,
+                                parentId = episode.parentId,
+                                score = episode.score,
+                                description = episode.description,
+                                cacheTime = System.currentTimeMillis(),
+                            )
+                        )
+                    )
+                }
+            }
+        )
+    }
+
     override fun showEpisodesOverlay() {
         onPlayerInteraction()
         try {
             playerBinding?.apply {
                 playerEpisodeList.setRecycledViewPool(EpisodeAdapter.sharedPool)
                 playerEpisodeList.adapter = EpisodeAdapter(
-                    false,
+                    true,
                     { episodeClick ->
-                        if (episodeClick.action == ACTION_CLICK_DEFAULT) {
-                            isNextEpisode = false
-                            releasePlayer()
-                            playerEpisodeOverlay.isGone = true
-                            episodeClick.position?.let { viewModel.loadThisEpisode(it) }
+                        when (episodeClick.action) {
+                            ACTION_CLICK_DEFAULT -> {
+                                isNextEpisode = false
+                                releasePlayer()
+                                toggleEpisodesOverlay(show = false, resumePlayback = false)
+                                episodeClick.position?.let { viewModel.loadThisEpisode(it) }
+                            }
+
+                            ACTION_DOWNLOAD_EPISODE -> {
+                                queueEpisodeDownloadFromPlayer(episodeClick.data)
+                            }
+
+                            ACTION_DOWNLOAD_MIRROR -> {
+                                showDownloadServerPickerFromPlayer(episodeClick.data)
+                            }
                         }
                     },
                     { downloadClickEvent ->
+                        if (downloadClickEvent.action == com.lagradost.cloudstream3.ui.download.DOWNLOAD_ACTION_PLAY_FILE) {
+                            val idx = allMeta?.indexOfFirst { (it as? ResultEpisode)?.id == downloadClickEvent.data.id } ?: -1
+                            if (idx >= 0) {
+                                isNextEpisode = false
+                                releasePlayer()
+                                toggleEpisodesOverlay(show = false, resumePlayback = false)
+                                viewModel.loadThisEpisode(idx)
+                                return@EpisodeAdapter
+                            }
+                        }
                         DownloadButtonSetup.handleDownloadClick(downloadClickEvent)
                     }
                 )
@@ -2406,6 +2700,23 @@ class GeneratorPlayer : FullScreenPlayer() {
         activity?.popCurrentPage()
     }
 
+    /** Releases player & media notification safely even while Activity is stopped in background. */
+    fun releaseForAutoClose() {
+        try {
+            cachedPlayerNotificationManager?.setPlayer(null)
+            cachedPlayerNotificationManager = null
+        } catch (_: Throwable) {
+        }
+        try {
+            playerHostView?.exitFullscreen()
+        } catch (_: Throwable) {
+        }
+        try {
+            player.release()
+        } catch (_: Throwable) {
+        }
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putInt("index", viewModel.episodeIndex)
         super.onSaveInstanceState(outState)
@@ -2423,6 +2734,12 @@ class GeneratorPlayer : FullScreenPlayer() {
         unwrapBundle(arguments)
 
         super.onBindingCreated(binding, savedInstanceState)
+
+        viewLifecycleOwner.lifecycleScope.launch {
+            UnlimitedVideoCacheManager.progressFlow.collect { progress ->
+                maybeTriggerAutoDownloadNext(progress)
+            }
+        }
 
         // Avoid showing no links found
         if (generator == null || index == null) {
@@ -2502,6 +2819,27 @@ class GeneratorPlayer : FullScreenPlayer() {
             player.addTimeStamps(stamps)
         }
 
+        observe(viewModel.currentGeneratorState) { (genState, instance) ->
+            if (instance != viewModel.state.instance || genState == null) return@observe
+            setTitle()
+            refreshEpisodeNavigationUI()
+            val metaEp = genState.meta as? ResultEpisode
+            val resp = genState.response
+            if (metaEp != null) {
+                (player as? CS3IPlayer)?.activeExportInfo = UnlimitedVideoCacheManager.ExportEpisodeInfo(
+                    episode = metaEp,
+                    resultName = resp?.name ?: metaEp.headerName,
+                    resultUrl = resp?.url ?: metaEp.data,
+                    resultPoster = resp?.posterUrl ?: metaEp.poster,
+                    resultType = resp?.type ?: metaEp.tvType,
+                    resultId = resp?.getId() ?: metaEp.parentId,
+                    apiName = resp?.apiName ?: metaEp.apiName,
+                    isMovie = resp?.isMovie() ?: metaEp.tvType.isMovieType(),
+                    linkNameHint = currentSelectedLink?.first?.name ?: currentSelectedLink?.first?.url,
+                )
+            }
+        }
+
         observe(viewModel.currentSubtitles) { (subtitles, instance) ->
             if (instance != viewModel.state.instance) return@observe // Outdated observe
             player.setActiveSubtitles(subtitles)
@@ -2519,20 +2857,44 @@ class GeneratorPlayer : FullScreenPlayer() {
 
             when (loading) {
                 is Resource.Loading -> {
+                    deferredStartJob?.cancel()
+                    deferredStartJob = null
+                    waitingForNextMirror = false
                     releasePlayer()
                 }
 
                 is Resource.Success -> {
-                    // provider returned false
-                    //if (it.value != true) {
-                    //    showToast(activity, R.string.unexpected_error, Toast.LENGTH_SHORT)
-                    //}
-                    startPlayer()
+                    deferredStartJob?.cancel()
+                    deferredStartJob = null
+                    if (waitingForNextMirror) {
+                        waitingForNextMirror = false
+                        val next = getNextLink()
+                        if (next != null) {
+                            loadLink(next.link, true)
+                        } else {
+                            noLinksFound()
+                        }
+                    } else {
+                        startPlayer()
+                    }
                 }
 
                 is Resource.Failure -> {
-                    showToast(loading.errorString, Toast.LENGTH_LONG)
-                    startPlayer()
+                    deferredStartJob?.cancel()
+                    deferredStartJob = null
+                    if (waitingForNextMirror) {
+                        waitingForNextMirror = false
+                        val next = getNextLink()
+                        if (next != null) {
+                            loadLink(next.link, true)
+                        } else {
+                            showToast(loading.errorString, Toast.LENGTH_LONG)
+                            noLinksFound()
+                        }
+                    } else if (!isPlayerActive.get()) {
+                        showToast(loading.errorString, Toast.LENGTH_LONG)
+                        startPlayer()
+                    }
                 }
             }
         }
@@ -2542,6 +2904,59 @@ class GeneratorPlayer : FullScreenPlayer() {
 
             val sortedLinks = viewModel.state.sortLinks(currentQualityProfile)
             val usableLinks = sortedLinks.count { link -> link.shouldUseLink }
+
+            // Refresh open Source dialog live as remaining background servers resolve
+            refreshOpenSourceDialog?.invoke()
+
+            // If the first server failed while other servers were still resolving, immediately
+            // try the newly arrived server in the background without leaving the player.
+            if (waitingForNextMirror) {
+                val next = getNextLink()
+                if (next != null) {
+                    waitingForNextMirror = false
+                    loadLink(next.link, true)
+                    return@observe
+                }
+            }
+
+            // Smart top-server selection + instant start for Downloaded / 100%-Cached / Remembered servers:
+            // Avoids grabbing a random middle-priority server just because it responded 200ms earlier
+            // while higher-priority top servers (or this video's remembered server) are still arriving!
+            if (!isPlayerActive.get() && usableLinks > 0) {
+                val topLink = sortedLinks.firstOrNull { it.shouldUseLink }?.link
+                val isDownloaded = topLink?.second != null
+                val isOfflineCached = topLink?.first?.url?.startsWith(UnlimitedVideoCacheManager.OFFLINE_CACHE_URL_PREFIX) == true
+                val epId = viewModel.state.generatorState?.id
+                val parentId = (currentMeta as? ResultEpisode)?.parentId
+                    ?: viewModel.state.generatorState?.response?.getId()
+                val remembered = viewModel.state.initialRememberedServer
+                    ?: DataStoreHelper.getLastServer(epId, parentId)
+                val matchedRemembered = remembered != null &&
+                    DataStoreHelper.serverMatchScore(topLink?.first, remembered) >= 2
+                val loadingDone = viewModel.state.loading !is Resource.Loading
+
+                if (isDownloaded || isOfflineCached || matchedRemembered || loadingDone) {
+                    deferredStartJob?.cancel()
+                    deferredStartJob = null
+                    safe {
+                        startPlayer()
+                    }
+                    return@observe
+                }
+
+                // Wait briefly for top-priority / remembered servers to arrive, then pick #1 top server
+                if (deferredStartJob?.isActive != true) {
+                    val waitMs = if (remembered != null) 1_600L else 800L
+                    deferredStartJob = viewLifecycleOwner.lifecycleScope.launch {
+                        kotlinx.coroutines.delay(waitMs)
+                        if (!isPlayerActive.get()) {
+                            safe {
+                                startPlayer()
+                            }
+                        }
+                    }
+                }
+            }
 
             val turnVisible = usableLinks > 0 && viewModel.generator?.canSkipLoading == true
             val wasGone = binding.overlayLoadingSkipButton.isGone
@@ -2554,16 +2969,6 @@ class GeneratorPlayer : FullScreenPlayer() {
                 } else {
                     @SuppressLint("SetTextI18n")
                     text = "${context.getString(R.string.skip_loading)} (${usableLinks})"
-                }
-            }
-
-            safe {
-                if (!isPlayerActive.get() && viewModel.state.links.any { link ->
-                        getLinkPriority(currentQualityProfile, link.first) >=
-                                QualityDataHelper.AUTO_SKIP_PRIORITY
-                    }
-                ) {
-                    startPlayer()
                 }
             }
 

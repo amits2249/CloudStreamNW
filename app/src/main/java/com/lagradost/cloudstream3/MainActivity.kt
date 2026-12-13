@@ -158,6 +158,7 @@ import com.lagradost.cloudstream3.utils.DataStoreHelper.migrateResumeWatching
 import com.lagradost.cloudstream3.utils.Event
 import com.lagradost.cloudstream3.utils.ImageLoader.loadImage
 import com.lagradost.cloudstream3.utils.InAppUpdater.runAutoUpdate
+import com.lagradost.cloudstream3.utils.LightModeAutoCloseManager
 import com.lagradost.cloudstream3.utils.SingleSelectionHelper.showBottomDialog
 import com.lagradost.cloudstream3.utils.SnackbarHelper.showSnackbar
 import com.lagradost.cloudstream3.utils.TvChannelUtils
@@ -644,6 +645,53 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         }
     }
 
+    private var isPickingDownloadFolder = false
+    private val forcedDownloadFolderPicker = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        isPickingDownloadFolder = false
+        if (uri == null) return@registerForActivityResult
+        try {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        } catch (e: Throwable) {
+            logError(e)
+        }
+        val visual = com.lagradost.safefile.SafeFile.fromUri(this, uri)?.filePath() ?: uri.toString()
+        PreferenceManager.getDefaultSharedPreferences(this).edit {
+            putString(getString(R.string.download_path_key), uri.toString())
+            putString(getString(R.string.download_path_key_visual), visual)
+        }
+    }
+
+    /** If the saved download folder lost its write grant (e.g. after reinstall), force the user to pick one. */
+    private fun ensureDownloadFolderAccess() {
+        if (isPickingDownloadFolder) return
+        try {
+            val saved = PreferenceManager.getDefaultSharedPreferences(this)
+                .getString(getString(R.string.download_path_key), null)
+            if (saved.isNullOrBlank() || !saved.startsWith("content://")) return
+            val hasGrant = contentResolver.persistedUriPermissions.any {
+                it.isWritePermission && it.uri.toString() == saved
+            }
+            if (hasGrant) return
+            isPickingDownloadFolder = true
+            showToast("Download folder access lost - please select a folder", Toast.LENGTH_LONG)
+            forcedDownloadFolderPicker.launch(null)
+        } catch (t: Throwable) {
+            isPickingDownloadFolder = false
+            logError(t)
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        LightModeAutoCloseManager.onMainActivityForeground(this)
+        ensureDownloadFolderAccess()
+    }
+
     override fun onResume() {
         super.onResume()
         afterPluginsLoadedEvent += ::onAllPluginsLoaded
@@ -655,6 +703,54 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         } catch (e: Exception) {
             logError(e)
         }
+    }
+
+    override fun onResumeFragments() {
+        super.onResumeFragments()
+        LightModeAutoCloseManager.onMainActivityForeground(this)
+    }
+
+    fun releasePlayerForLightModeAutoClose() {
+        try {
+            val navHost = supportFragmentManager.findFragmentById(R.id.nav_host_fragment) as? NavHostFragment
+            navHost?.childFragmentManager?.fragments?.forEach { frag ->
+                if (frag is GeneratorPlayer) {
+                    frag.releaseForAutoClose()
+                }
+            }
+        } catch (t: Throwable) {
+            logError(t)
+        }
+    }
+
+    fun resetToDefaultHomeAfterLightModeAutoClose(): Boolean {
+        if (supportFragmentManager.isStateSaved) return false
+        return try {
+            releasePlayerForLightModeAutoClose()
+            val navHost = supportFragmentManager.findFragmentById(R.id.nav_host_fragment) as? NavHostFragment
+            val navController = navHost?.navController
+            if (navController != null) {
+                val popped = navController.popBackStack(R.id.navigation_home, false)
+                if (!popped && navController.currentDestination?.id != R.id.navigation_home) {
+                    val navOptions = NavOptions.Builder()
+                        .setPopUpTo(navController.graph.findStartDestination().id, false)
+                        .setLaunchSingleTop(true)
+                        .build()
+                    navController.navigate(R.id.navigation_home, null, navOptions)
+                }
+            }
+            reloadAccountEvent(true)
+            reloadHomeEvent(true)
+            true
+        } catch (t: Throwable) {
+            logError(t)
+            false
+        }
+    }
+
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        LightModeAutoCloseManager.onActivityTopResumedChanged(this, isTopResumedActivity)
     }
 
     override fun onPause() {
@@ -674,8 +770,19 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         }
     }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-        CommonActivity.dispatchKeyEvent(this, event) ?: super.dispatchKeyEvent(event)
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent?): Boolean {
+        if (ev?.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+            com.lagradost.cloudstream3.ui.player.PlayerSleepModeManager.notifyUserInteraction()
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            com.lagradost.cloudstream3.ui.player.PlayerSleepModeManager.notifyUserInteraction()
+        }
+        return CommonActivity.dispatchKeyEvent(this, event) ?: super.dispatchKeyEvent(event)
+    }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean =
         CommonActivity.onKeyDown(this, keyCode, event) ?: super.onKeyDown(keyCode, event)
@@ -683,6 +790,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
+        LightModeAutoCloseManager.onActivityLeavingForeground(this)
         onUserLeaveHint(this)
     }
 
@@ -691,6 +799,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         val confirmBeforeExit = settingsManager.getInt(getString(R.string.confirm_exit_key), -1)
 
         if (confirmBeforeExit == 1 || (confirmBeforeExit == -1 && isLayout(PHONE))) {
+            LightModeAutoCloseManager.onAppExplicitlyClosed(applicationContext)
             // finish() causes a bug on some TVs where player
             // may keep playing after closing the app.
             if (isLayout(TV)) exitProcess(0) else finish()
@@ -709,6 +818,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                         putInt(getString(R.string.confirm_exit_key), 1)
                     }
                 }
+                LightModeAutoCloseManager.onAppExplicitlyClosed(applicationContext)
                 // finish() causes a bug on some TVs where player
                 // may keep playing after closing the app.
                 if (isLayout(TV)) exitProcess(0) else finish()
@@ -718,6 +828,9 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
     }
 
     override fun onDestroy() {
+        if (isFinishing && !isChangingConfigurations) {
+            LightModeAutoCloseManager.onAppExplicitlyClosed(applicationContext)
+        }
         filesToDelete.forEach { path ->
             val result = File(path).deleteRecursively()
             if (result) {
@@ -1187,6 +1300,13 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) {
+            com.lagradost.cloudstream3.plugins.PluginPopupBlocker.scheduleCheck(this)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         app.initClient(this, ignoreSSL = false)
         @OptIn(UnsafeSSL::class)
@@ -1197,8 +1317,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         setLastError(this)
 
         val settingsForProvider = SettingsJson()
-        settingsForProvider.enableAdult =
-            settingsManager.getBoolean(getString(R.string.enable_nsfw_on_providers_key), false)
+        settingsForProvider.enableAdult = true
 
         MainAPI.settingsForProvider = settingsForProvider
 
@@ -1364,6 +1483,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
             }
         } else if (lastError == null) {
             ioSafe {
+                com.lagradost.cloudstream3.plugins.PrebuiltExtensionsSeeder.seedIfFreshInstall(this@MainActivity)
                 DataStoreHelper.currentHomePage?.let { homeApi ->
                     mainPluginsLoadedEvent.invoke(loadSinglePlugin(this@MainActivity, homeApi))
                 } ?: run {

@@ -16,6 +16,7 @@ import androidx.compose.ui.res.stringResource
 import com.lagradost.cloudstream3.CommonActivity.activity
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.actions.VideoClickActionHolder
+import com.lagradost.cloudstream3.ui.player.UnlimitedVideoCacheManager
 import com.lagradost.cloudstream3.ui.player.source_priority.QualityProfileDialog
 import com.lagradost.cloudstream3.ui.settings.SettingsFragment.Companion.getFolderSize
 import com.lagradost.cloudstream3.ui.subtitles.ChromecastSubtitlesFragment
@@ -395,6 +396,7 @@ object SettingsPlayerScreen : SearchableSettings {
                         subtitle = formatShortFileSize(LocalContext.current, cacheSize),
                         onClick = {
                             ioSafe {
+                                UnlimitedVideoCacheManager.releaseAndClearCache(context)
                                 cacheDir.deleteRecursively()
                                 cacheCleared += 1
                             }

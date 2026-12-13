@@ -93,6 +93,15 @@
         </FrameLayout>
     </FrameLayout>
 
+    <include
+        android:id="@+id/stats_for_nerds_panel"
+        layout="@layout/layout_stats_for_nerds"
+        android:layout_width="340dp"
+        android:layout_height="0dp"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
+
     <!--<FrameLayout
         android:id="@+id/player_torrent_info"
         android:layout_width="match_parent"

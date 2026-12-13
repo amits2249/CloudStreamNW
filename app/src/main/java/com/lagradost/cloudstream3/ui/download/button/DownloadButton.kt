@@ -52,9 +52,10 @@ class DownloadButton(context: Context, attributeSet: AttributeSet) :
     override fun updateViewOnDownload(metadata: DownloadMetadata) {
         super.updateViewOnDownload(metadata)
 
-        val isVis = metadata.progressPercentage > 0
+        val isVis = metadata.downloadedLength > 0L
         progressText?.isVisible = isVis
-        if (isVis)
-            progressText?.text = "${metadata.progressPercentage}%"
+        if (isVis) {
+            progressText?.text = formatMbProgress(metadata.downloadedLength, metadata.totalLength)
+        }
     }
 }

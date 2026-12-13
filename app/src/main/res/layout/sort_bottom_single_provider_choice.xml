@@ -20,12 +20,29 @@
             android:id="@+id/action_settings"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_gravity="center_vertical"
+            android:focusable="false"
+            android:focusableInTouchMode="false"
             android:padding="8dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:src="@drawable/ic_baseline_tune_24"
             android:visibility="gone"
             tools:visibility="visible"
             android:contentDescription="@string/title_settings" />
+
+        <ImageView
+            android:id="@+id/action_delete"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_vertical"
+            android:focusable="false"
+            android:focusableInTouchMode="false"
+            android:padding="8dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:src="@drawable/ic_baseline_delete_outline_24"
+            android:visibility="gone"
+            tools:visibility="visible"
+            android:contentDescription="@string/delete" />
 
         <ImageView
             android:id="@+id/pinicon"

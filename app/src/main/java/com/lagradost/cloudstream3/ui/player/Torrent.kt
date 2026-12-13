@@ -2,6 +2,7 @@ package com.lagradost.cloudstream3.ui.player
 
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.lagradost.api.Log
+import com.lagradost.cloudstream3.CloudStreamApp
 import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.ErrorLoadingException
 import com.lagradost.cloudstream3.app
@@ -15,18 +16,23 @@ import torrServer.TorrServer
 import java.io.File
 import java.net.ConnectException
 import java.net.URLEncoder
+import java.util.Collections
 
 object Torrent {
-    var hasAcceptedTorrentForThisSession: Boolean? = null
+    var hasAcceptedTorrentForThisSession: Boolean? = true
+    @Volatile
+    var activePlaybackHash: String? = null
+    val activeDownloadHashes: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
     private const val TORRENT_SERVER_PATH: String = "torrent_tmp"
     private const val TIMEOUT: Long = 3
+    private const val ADD_TIMEOUT: Long = 60
     private const val TAG: String = "Torrent"
 
     /** Cleans up both old aria2c files and newer go server, (even if the new is also self cleaning) */
     @Throws
     fun deleteAllFiles(): Boolean {
-        val act = CommonActivity.activity ?: return false
-        val defaultDirectory = "${act.cacheDir.path}/$TORRENT_SERVER_PATH"
+        val ctx = CommonActivity.activity ?: CloudStreamApp.context ?: return false
+        val defaultDirectory = "${ctx.cacheDir.path}/$TORRENT_SERVER_PATH"
         return File(defaultDirectory).deleteRecursively()
     }
 
@@ -126,6 +132,17 @@ object Torrent {
     }
 
 
+    /** Releases a single torrent hash if it is no longer used by playback or another download. */
+    suspend fun releaseHash(hash: String?): Boolean {
+        if (hash.isNullOrBlank() || TORRENT_SERVER_URL.isEmpty()) return false
+        if (activePlaybackHash == hash || activeDownloadHashes.contains(hash)) {
+            return false
+        }
+        val dropped = drop(hash)
+        val removed = rem(hash)
+        return dropped || removed
+    }
+
     /** Removes all torrents from the server, and returns if it is successful */
     suspend fun clearAll(): Boolean {
         if (TORRENT_SERVER_URL.isEmpty()) {
@@ -193,6 +210,7 @@ object Torrent {
                 action = "add",
                 link = url,
             ),
+            timeout = ADD_TIMEOUT,
             headers = emptyMap()
         ).parsed<TorrentStatus>()
     }
@@ -215,9 +233,10 @@ object Torrent {
     /** Transforms a torrent link into a streamable link via the server */
     @Throws
     suspend fun transformLink(link: ExtractorLink): Pair<ExtractorLink, TorrentStatus> {
-        val act = CommonActivity.activity ?: throw IllegalArgumentException("No activity")
-        val defaultDirectory = "${act.cacheDir.path}/$TORRENT_SERVER_PATH"
-        File(defaultDirectory).mkdir()
+        val ctx = CommonActivity.activity ?: CloudStreamApp.context
+            ?: throw IllegalArgumentException("No context")
+        val defaultDirectory = "${ctx.cacheDir.path}/$TORRENT_SERVER_PATH"
+        File(defaultDirectory).mkdirs()
         if (!setup(defaultDirectory)) {
             throw ErrorLoadingException("Unable to setup the torrent server")
         }
@@ -328,9 +347,30 @@ object Torrent {
         @JsonProperty("file_stats") @SerialName("file_stats") var fileStats: List<TorrentFileStat>?,
         @JsonProperty("trackers") @SerialName("trackers") var trackers: List<String>?,
     ) {
+        fun selectedFileStat(url: String): TorrentFileStat? {
+            val index = url.substringAfter("index=", "").substringBefore("&").toIntOrNull()
+            return if (index != null) {
+                this.fileStats?.firstOrNull { it.id == index && !it.path.isNullOrBlank() }
+                    ?: this.fileStats?.getOrNull(index)?.takeIf { !it.path.isNullOrBlank() }
+                    ?: this.fileStats?.firstOrNull { !it.path.isNullOrBlank() }
+            } else {
+                this.fileStats?.firstOrNull { !it.path.isNullOrBlank() }
+            }
+        }
+
+        fun fileExtension(url: String): String {
+            val path = selectedFileStat(url)?.path ?: return "mp4"
+            val ext = path.substringAfterLast('.', "").lowercase()
+            return if (ext in setOf("mkv", "mp4", "webm", "avi", "mov", "m4v", "ts", "flv", "wmv")) {
+                ext
+            } else {
+                "mp4"
+            }
+        }
+
         fun streamUrl(url: String): String {
             val fileName =
-                this.fileStats?.first { !it.path.isNullOrBlank() }?.path
+                selectedFileStat(url)?.path
                     ?: throw ErrorLoadingException("Null path")
 
             val index = url.substringAfter("index=").substringBefore("&").toIntOrNull() ?: 0

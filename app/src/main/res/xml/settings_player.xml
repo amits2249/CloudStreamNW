@@ -99,6 +99,16 @@
             app:defaultValue="true"
             app:key="@string/autoplay_next_key" />
         <SwitchPreference
+            android:icon="@drawable/ic_baseline_clock_24"
+            android:summary="@string/sleep_mode_settings_des"
+            android:title="@string/sleep_mode_settings"
+            app:defaultValue="true"
+            app:key="@string/sleep_mode_key" />
+        <Preference
+            android:icon="@drawable/video_locked"
+            android:title="@string/sleep_mode_lock_permission_title"
+            app:key="@string/sleep_mode_lock_permission_key" />
+        <SwitchPreference
             android:icon="@drawable/ic_baseline_skip_next_24"
             android:summary="@string/enable_skip_op_from_database_des"
             android:title="@string/video_skip_op"

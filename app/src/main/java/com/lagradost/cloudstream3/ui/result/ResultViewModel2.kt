@@ -1490,30 +1490,12 @@ class ResultViewModel2 : ViewModel() {
 
             ACTION_DOWNLOAD_MIRROR -> {
                 val response = currentResponse ?: return
-                acquireSingleLink(
-                    click.data,
-                    LOADTYPE_INAPP_DOWNLOAD,
-                    txt(R.string.episode_action_download_mirror)
-                ) { (result, index) ->
-                    DownloadQueueManager.addToQueue(
-                        DownloadObjects.DownloadQueueItem(
-                            click.data,
-                            response.isMovie(),
-                            response.name,
-                            response.type,
-                            response.posterUrl,
-                            response.apiName,
-                            response.getId(),
-                            response.url,
-                            listOf(result.links[index]),
-                            result.subs,
-                        ).toWrapper()
-                    )
-                    showToast(
-                        R.string.download_started,
-                        Toast.LENGTH_SHORT
-                    )
-                }
+                val act = activity ?: return
+                com.lagradost.cloudstream3.ui.download.DownloadServerPickerDialog.show(
+                    activity = act,
+                    episode = click.data,
+                    response = response,
+                )
             }
 
             ACTION_RELOAD_EPISODE -> {
@@ -2509,6 +2491,14 @@ class ResultViewModel2 : ViewModel() {
     }
 
     fun hasLoaded() = currentResponse != null
+
+    fun getLoadedResponse(): LoadResponse? = currentResponse
+
+    fun getAllCurrentSeasonEpisodes(): List<ResultEpisode> {
+        val indexer = currentIndex
+        val list = if (indexer != null) currentEpisodes[indexer] else null
+        return list ?: (episodes.value as? Resource.Success)?.value.orEmpty()
+    }
 
     private fun handleAutoStart(activity: Activity?, autostart: AutoResume?) =
         viewModelScope.launchSafe {

@@ -46,6 +46,7 @@ data class AccountState(
 sealed class AccountAction {
     data class SetEditMode(val canEditAccount: Boolean) : AccountAction()
     data class SetUnlimitedMode(val enabled: Boolean) : AccountAction()
+    object EnterLightMode : AccountAction()
     object NewAccount : AccountAction()
     data class EditAccount(val account: DataStoreHelper.Account?) : AccountAction()
     data class SaveAccount(val account: DataStoreHelper.Account) : AccountAction()
@@ -83,6 +84,18 @@ class AccountViewModel2(
             is AccountAction.SetUnlimitedMode -> {
                 DataStoreHelper.unlimitedMode = action.enabled
                 updateState { copy(unlimitedMode = action.enabled) }
+            }
+
+            is AccountAction.EnterLightMode -> {
+                val lightModeAccount = DataStoreHelper.getLightModeAccount()
+                DataStoreHelper.setAccount(lightModeAccount, showToast = true)
+                MainActivity.reloadAccountEvent(true)
+                updateState {
+                    copy(
+                        loggedInWith = lightModeAccount.keyIndex,
+                        lastLoginKeyIndex = lightModeAccount.keyIndex
+                    )
+                }
             }
 
             is AccountAction.NewAccount -> {

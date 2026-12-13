@@ -59,6 +59,9 @@ class SecurityPreferences(preferences: PreferenceStore) {
     val skipAccountSelection = preferences.getBoolean(
         "skip_startup_account_select_key", false
     )
+    val nsfwMode = preferences.getBoolean(
+        "nsfw_mode_enabled_key", false
+    )
 }
 
 class UIPreferences(preferences: PreferenceStore) {
@@ -149,7 +152,7 @@ class ProviderPreferences(preferences: PreferenceStore) {
     )
 
     val enableNsfwOnProviders = preferences.getBoolean(
-        "enable_nsfw_on_providers_key", false
+        "enable_nsfw_on_providers_key", true
     )
 
     val extensionLanguages = preferences.getStringSet(
@@ -210,6 +213,7 @@ class PlayerPreferences(preferences: PreferenceStore) {
 class GeneralPreferences(preferences: PreferenceStore) {
     val locale = preferences.getString("app_locale", "")
     val bananas = preferences.getInt("benene_count", 0)
+    val multiThreadDownloads = preferences.getBoolean("multi_thread_downloads_key", true)
     val parallelDownloads = preferences.getInt("download_parallel_key", 3)
     val concurrentConnections = preferences.getInt("download_concurrent_key", 3)
     val batterOptimization = preferences.getBoolean("battery_optimisation_key", false)

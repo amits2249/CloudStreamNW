@@ -58,6 +58,66 @@
                 tools:ignore="RtlSymmetry" />
 
             <LinearLayout
+                android:id="@+id/home_storage_pill"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_stats_card"
+                android:clickable="true"
+                android:focusable="true"
+                android:foreground="@drawable/rounded_select_ripple"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp">
+
+                <ImageView
+                    android:layout_width="14dp"
+                    android:layout_height="14dp"
+                    android:layout_marginEnd="4dp"
+                    android:contentDescription="Cache storage"
+                    android:src="@drawable/ic_baseline_storage_24"
+                    app:tint="#FFD600" />
+
+                <TextView
+                    android:id="@+id/home_storage_cache_text"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:text="0 MB"
+                    android:textColor="#FFD600"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:layout_marginEnd="6dp"
+                    android:text="•"
+                    android:textColor="#66FFFFFF"
+                    android:textSize="11sp" />
+
+                <ImageView
+                    android:layout_width="14dp"
+                    android:layout_height="14dp"
+                    android:layout_marginEnd="4dp"
+                    android:contentDescription="Downloads storage"
+                    android:src="@drawable/netflix_download"
+                    app:tint="#69F0AE" />
+
+                <TextView
+                    android:id="@+id/home_storage_download_text"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:text="0 MB"
+                    android:textColor="#69F0AE"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <LinearLayout
                 android:id="@+id/home_head_profile_padding"
                 android:layout_width="50dp"
                 android:layout_height="50dp"
@@ -161,9 +221,69 @@
         android:id="@+id/alternative_account_padding"
         android:layout_width="match_parent"
         android:layout_height="50dp"
-        android:gravity="end"
+        android:gravity="end|center_vertical"
         android:orientation="horizontal"
         android:paddingHorizontal="0dp">
+
+        <LinearLayout
+            android:id="@+id/alternate_home_storage_pill"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_stats_card"
+            android:clickable="true"
+            android:focusable="true"
+            android:foreground="@drawable/rounded_select_ripple"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp">
+
+            <ImageView
+                android:layout_width="14dp"
+                android:layout_height="14dp"
+                android:layout_marginEnd="4dp"
+                android:contentDescription="Cache storage"
+                android:src="@drawable/ic_baseline_storage_24"
+                app:tint="#FFD600" />
+
+            <TextView
+                android:id="@+id/alternate_home_storage_cache_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:text="0 MB"
+                android:textColor="#FFD600"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_marginEnd="6dp"
+                android:text="•"
+                android:textColor="#66FFFFFF"
+                android:textSize="11sp" />
+
+            <ImageView
+                android:layout_width="14dp"
+                android:layout_height="14dp"
+                android:layout_marginEnd="4dp"
+                android:contentDescription="Downloads storage"
+                android:src="@drawable/netflix_download"
+                app:tint="#69F0AE" />
+
+            <TextView
+                android:id="@+id/alternate_home_storage_download_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:text="0 MB"
+                android:textColor="#69F0AE"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </LinearLayout>
 
         <LinearLayout
             android:id="@+id/alternate_home_head_profile_padding"

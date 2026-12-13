@@ -259,6 +259,20 @@
             android:name=".receivers.PackageInstallerStatusReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".receivers.SleepModeDeviceAdminReceiver"
+            android:description="@string/sleep_mode_device_admin_desc"
+            android:exported="true"
+            android:label="@string/sleep_mode_settings"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/sleep_mode_device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name=".services.VideoDownloadService"
             android:enabled="true"

@@ -85,13 +85,19 @@ import com.lagradost.cloudstream4.compose.focusOutline
 import com.lagradost.cloudstream4.compose.isLayout
 import com.lagradost.cloudstream4.compose.rounded
 import com.lagradost.cloudstream4.compose.whiteOutline
+import com.lagradost.cloudstream4.rememberAppSettings
 import com.lagradost.cloudstream4.state.SearchableData
 import com.lagradost.cloudstream4.state.sortByInt
 import com.lagradost.cloudstream4.theme.CloudStreamPreviewTheme
 import com.mihon.material.padding
+import com.mihon.presentation.settings.collectAsState
 import com.mihon.presentation.settings.widget.SwitchPreferenceWidget
 import com.mihon.presentation.settings.widget.TextPreferenceWidget
 import kotlinx.collections.immutable.toPersistentMap
+import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 
 @PreviewLightDark
 @Composable
@@ -584,51 +590,315 @@ object AccountScreen {
                 )
             }
 
-            var lightModeHasFocus by remember { mutableStateOf(false) }
-            val lightModeInnerPadding by animateDpAsState(
-                targetValue = if (lightModeHasFocus || isLayout(PHONE or EMULATOR)) 0.dp else MaterialTheme.padding.extraSmall,
-            )
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .width(size)
-                    .onFocusChanged { newFocus ->
-                        lightModeHasFocus = newFocus.hasFocus
-                    }
-            ) {
-                val lightModeInteractionSource = remember { MutableInteractionSource() }
-                Box(
-                    modifier = Modifier
-                        .size(size)
-                        .clickable(interactionSource = lightModeInteractionSource, indication = null) {
-                            // Placeholder option — no action yet
+            val settings = rememberAppSettings()
+            val nsfwModeEnabled by settings.security.nsfwMode.collectAsState()
+
+            if (nsfwModeEnabled) {
+                var showLightModePassword by remember { mutableStateOf(false) }
+                if (showLightModePassword) {
+                    EnterLightModePasswordDialog(
+                        onDismissRequest = { showLightModePassword = false },
+                        onCorrect = {
+                            onAction(AccountAction.EnterLightMode)
                         }
-                        .padding(lightModeInnerPadding),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(
-                        painter = painterResource(R.drawable.light_mode_scenery),
-                        contentDescription = stringResource(R.string.light_mode),
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .circleBorder(size)
-                            .whiteOutline(hasFocus = lightModeHasFocus, shape = CircleShape)
-                            .indication(
-                                interactionSource = lightModeInteractionSource,
-                                indication = ripple()
-                            )
                     )
                 }
-                Spacer(Modifier.height(MaterialTheme.padding.small))
-                Text(
-                    text = stringResource(R.string.light_mode),
-                    style = MaterialTheme.typography.bodyLarge,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+
+                var lightModeHasFocus by remember { mutableStateOf(false) }
+                val lightModeInnerPadding by animateDpAsState(
+                    targetValue = if (lightModeHasFocus || isLayout(PHONE or EMULATOR)) 0.dp else MaterialTheme.padding.extraSmall,
                 )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .width(size)
+                        .onFocusChanged { newFocus ->
+                            lightModeHasFocus = newFocus.hasFocus
+                        }
+                ) {
+                    val lightModeInteractionSource = remember { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .size(size)
+                            .clickable(interactionSource = lightModeInteractionSource, indication = null) {
+                                showLightModePassword = true
+                            }
+                            .padding(lightModeInnerPadding),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            painter = painterResource(R.drawable.light_mode_scenery),
+                            contentDescription = stringResource(R.string.light_mode),
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .circleBorder(size)
+                                .whiteOutline(hasFocus = lightModeHasFocus, shape = CircleShape)
+                                .indication(
+                                    interactionSource = lightModeInteractionSource,
+                                    indication = ripple()
+                                )
+                        )
+                    }
+                    Spacer(Modifier.height(MaterialTheme.padding.small))
+                    Text(
+                        text = stringResource(R.string.light_mode),
+                        style = MaterialTheme.typography.bodyLarge,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
+    }
+
+    private const val LIGHT_MODE_MAX_LENGTH = 32
+    private const val LIGHT_MODE_PBKDF2_ITERATIONS = 65_536
+    private const val LIGHT_MODE_KEY_BITS = 256
+
+    private fun ByteArray.toHexString(): String = joinToString("") { "%02x".format(it) }
+
+    private fun String.fromHexString(): ByteArray? {
+        if (length % 2 != 0) return null
+        return try {
+            ByteArray(length / 2) { i ->
+                substring(i * 2, i * 2 + 2).toInt(16).toByte()
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun pbkdf2(password: String, salt: ByteArray): ByteArray {
+        val spec = PBEKeySpec(
+            password.toCharArray(),
+            salt,
+            LIGHT_MODE_PBKDF2_ITERATIONS,
+            LIGHT_MODE_KEY_BITS
+        )
+        return try {
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
+    }
+
+    private fun hashLightModePassword(password: String): String {
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val derived = pbkdf2(password, salt)
+        return "${salt.toHexString()}:${derived.toHexString()}"
+    }
+
+    private fun verifyLightModePassword(input: String, stored: String): Boolean {
+        val parts = stored.split(':')
+        if (parts.size != 2) return false
+        val salt = parts[0].fromHexString() ?: return false
+        val expected = parts[1].fromHexString() ?: return false
+        val actual = pbkdf2(input, salt)
+        return MessageDigest.isEqual(actual, expected)
+    }
+
+    private enum class LightModePinStep {
+        Create,
+        Confirm,
+        Verify,
+    }
+
+    @Composable
+    fun EnterLightModePasswordDialog(
+        onDismissRequest: () -> Unit,
+        onCorrect: () -> Unit
+    ) {
+        val storedHash = remember { DataStoreHelper.lightModePassHash }
+        var step by remember {
+            mutableStateOf(
+                if (storedHash.isBlank()) LightModePinStep.Create else LightModePinStep.Verify
+            )
+        }
+        var firstEntry by remember { mutableStateOf("") }
+        var inputText by remember { mutableStateOf("") }
+        var errorRes by remember { mutableStateOf<Int?>(null) }
+
+        val titleText = when (step) {
+            LightModePinStep.Create -> stringResource(R.string.light_mode_create_password)
+            LightModePinStep.Confirm -> stringResource(R.string.light_mode_confirm_password)
+            LightModePinStep.Verify -> stringResource(R.string.light_mode_enter_password)
+        }
+
+        fun onSubmit() {
+            if (inputText.isEmpty()) return
+            when (step) {
+                LightModePinStep.Create -> {
+                    firstEntry = inputText
+                    inputText = ""
+                    errorRes = null
+                    step = LightModePinStep.Confirm
+                }
+
+                LightModePinStep.Confirm -> {
+                    if (inputText == firstEntry) {
+                        DataStoreHelper.lightModePassHash = hashLightModePassword(inputText)
+                        firstEntry = ""
+                        inputText = ""
+                        onDismissRequest()
+                        onCorrect()
+                    } else {
+                        firstEntry = ""
+                        inputText = ""
+                        errorRes = R.string.light_mode_password_mismatch
+                        step = LightModePinStep.Create
+                    }
+                }
+
+                LightModePinStep.Verify -> {
+                    if (verifyLightModePassword(inputText, storedHash)) {
+                        inputText = ""
+                        onDismissRequest()
+                        onCorrect()
+                    } else {
+                        inputText = ""
+                        errorRes = R.string.light_mode_password_incorrect
+                    }
+                }
+            }
+        }
+
+        AlertDialog(
+            containerColor = MaterialTheme.colorScheme.background,
+            onDismissRequest = onDismissRequest,
+            confirmButton = {},
+            dismissButton = {
+                BlackButton(text = stringResource(R.string.cancel), onClick = onDismissRequest)
+            },
+            title = {
+                Text(
+                    text = titleText,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            text = {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    // Masked dots display — reveals only how many digits have been tapped, never expected length
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .rounded()
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .padding(horizontal = MaterialTheme.padding.medium),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (inputText.isEmpty()) "" else "• ".repeat(inputText.length).trim(),
+                            style = MaterialTheme.typography.headlineSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(MaterialTheme.padding.small))
+
+                    if (errorRes != null) {
+                        Text(
+                            text = stringResource(errorRes!!),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(modifier = Modifier.height(MaterialTheme.padding.small))
+                    }
+
+                    val padRows = listOf(
+                        listOf("1", "2", "3"),
+                        listOf("4", "5", "6"),
+                        listOf("7", "8", "9"),
+                        listOf("DEL", "0", "ENTER"),
+                    )
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        padRows.forEach { rowKeys ->
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                rowKeys.forEach { key ->
+                                    val isEnter = key == "ENTER"
+                                    val isDel = key == "DEL"
+                                    val interactionSource = remember { MutableInteractionSource() }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = 72.dp, height = 54.dp)
+                                            .rounded()
+                                            .background(
+                                                if (isEnter) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.surfaceVariant
+                                                }
+                                            )
+                                            .focusOutline()
+                                            .combinedClickable(
+                                                interactionSource = interactionSource,
+                                                indication = ripple(),
+                                                onClick = {
+                                                    when {
+                                                        isEnter -> onSubmit()
+                                                        isDel -> {
+                                                            if (inputText.isNotEmpty()) {
+                                                                inputText = inputText.dropLast(1)
+                                                            }
+                                                        }
+
+                                                        else -> {
+                                                            if (inputText.length < LIGHT_MODE_MAX_LENGTH) {
+                                                                inputText += key
+                                                                errorRes = null
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                onLongClick = {
+                                                    if (isDel) {
+                                                        inputText = ""
+                                                    }
+                                                }
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = when {
+                                                isEnter -> stringResource(R.string.light_mode_enter_button)
+                                                isDel -> "⌫"
+                                                else -> key
+                                            },
+                                            style = if (isEnter) {
+                                                MaterialTheme.typography.titleMedium
+                                            } else {
+                                                MaterialTheme.typography.titleLarge
+                                            },
+                                            color = if (isEnter) {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            textAlign = TextAlign.Center,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        )
     }
 
     @Composable

@@ -1,14 +1,19 @@
 package com.lagradost.cloudstream3.ui.settings
 
+import android.app.admin.DevicePolicyManager
 import android.os.Bundle
 import android.text.format.Formatter.formatShortFileSize
 import android.view.View
+import android.widget.Toast
 import androidx.core.content.edit
 import androidx.preference.PreferenceManager
+import com.lagradost.cloudstream3.CommonActivity.showToast
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.actions.VideoClickActionHolder
 import com.lagradost.cloudstream3.mvvm.logError
+import com.lagradost.cloudstream3.receivers.SleepModeDeviceAdminReceiver
 import com.lagradost.cloudstream3.ui.BasePreferenceFragmentCompat
+import com.lagradost.cloudstream3.ui.player.PlayerSleepModeManager
 import com.lagradost.cloudstream3.ui.player.source_priority.QualityProfileDialog
 import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.PHONE
@@ -35,6 +40,22 @@ class SettingsPlayer : BasePreferenceFragmentCompat() {
         setUpToolbar(R.string.category_player)
         setPaddingBottom()
         setToolBarScrollFlags()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshSleepLockPrefSummary()
+    }
+
+    private fun refreshSleepLockPrefSummary() {
+        val ctx = context ?: return
+        val pref = getPref(R.string.sleep_mode_lock_permission_key) ?: return
+        val granted = PlayerSleepModeManager.isInstantLockGranted(ctx)
+        pref.summary = if (granted) {
+            "Enabled ✓ — screen locks immediately when sleep timer expires (tap to revoke)"
+        } else {
+            "Optional — tap to allow instant screen lock (otherwise pauses & lets system screen timeout lock)"
+        }
     }
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
@@ -244,6 +265,27 @@ class SettingsPlayer : BasePreferenceFragmentCompat() {
 
         getPref(R.string.subtitle_settings_chromecast_key)?.setOnPreferenceClickListener {
             ChromecastSubtitlesFragment.push(activity, false)
+            return@setOnPreferenceClickListener true
+        }
+
+        refreshSleepLockPrefSummary()
+        getPref(R.string.sleep_mode_lock_permission_key)?.setOnPreferenceClickListener {
+            val ctx = context ?: return@setOnPreferenceClickListener false
+            if (PlayerSleepModeManager.isInstantLockGranted(ctx)) {
+                runCatching {
+                    val dpm = ctx.getSystemService(android.content.Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+                    dpm?.removeActiveAdmin(SleepModeDeviceAdminReceiver.componentName(ctx))
+                }
+                refreshSleepLockPrefSummary()
+                showToast("Instant screen lock revoked", Toast.LENGTH_SHORT)
+            } else {
+                runCatching {
+                    startActivity(PlayerSleepModeManager.buildGrantDeviceAdminIntent(ctx))
+                }.onFailure {
+                    logError(it)
+                    showToast("Unable to open Device Admin prompt", Toast.LENGTH_SHORT)
+                }
+            }
             return@setOnPreferenceClickListener true
         }
 

@@ -10,6 +10,7 @@ import com.lagradost.cloudstream3.services.DownloadQueueService
 import com.lagradost.cloudstream3.ui.player.SubtitleData
 import com.lagradost.cloudstream3.ui.result.ResultEpisode
 import com.lagradost.cloudstream3.utils.ExtractorLink
+import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.serializers.UriSerializer
 import com.lagradost.cloudstream3.utils.serializers.WriteOnlySerializer
 import com.lagradost.safefile.SafeFile
@@ -60,6 +61,10 @@ object DownloadObjects {
         @JsonProperty("resultUrl") @SerialName("resultUrl") val resultUrl: String,
         @JsonProperty("links") @SerialName("links") val links: List<ExtractorLink>? = null,
         @JsonProperty("subs") @SerialName("subs") val subs: List<SubtitleData>? = null,
+        @JsonProperty("preferredSource") @SerialName("preferredSource") val preferredSource: String? = null,
+        @JsonProperty("preferredName") @SerialName("preferredName") val preferredName: String? = null,
+        @JsonProperty("preferredType") @SerialName("preferredType") val preferredType: ExtractorLinkType? = null,
+        @JsonProperty("useMultiThread") @SerialName("useMultiThread") val useMultiThread: Boolean? = null,
     ) {
         fun toWrapper(): DownloadQueueWrapper {
             return DownloadQueueWrapper(null, this)
@@ -134,6 +139,7 @@ object DownloadObjects {
         @JsonProperty("folder") @SerialName("folder") val folder: String?,
         @JsonProperty("ep") @SerialName("ep") val ep: DownloadEpisodeMetadata,
         @JsonProperty("links") @SerialName("links") val links: List<ExtractorLink>,
+        @JsonProperty("useMultiThread") @SerialName("useMultiThread") val useMultiThread: Boolean? = null,
     )
 
     /** Metadata for a specific episode and how to display it. */

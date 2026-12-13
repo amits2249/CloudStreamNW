@@ -13,7 +13,9 @@ val LOADTYPE_INAPP = setOf(
 
 val LOADTYPE_INAPP_DOWNLOAD = setOf(
     ExtractorLinkType.VIDEO,
-    ExtractorLinkType.M3U8
+    ExtractorLinkType.M3U8,
+    ExtractorLinkType.TORRENT,
+    ExtractorLinkType.MAGNET
 )
 
 val LOADTYPE_CHROMECAST = setOf(

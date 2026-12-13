@@ -7,6 +7,8 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
+import android.widget.TextView
+import kotlinx.coroutines.launch
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.SearchView
 import androidx.core.content.ContextCompat
@@ -333,6 +335,14 @@ class HomeParentItemAdapterPreview(
         private val alternateHeadProfilePicCard: View? =
             itemView.findViewById(R.id.alternate_home_head_profile_padding)
 
+        private val storagePill: View? = itemView.findViewById(R.id.home_storage_pill)
+        private val storageCacheText: TextView? = itemView.findViewById(R.id.home_storage_cache_text)
+        private val storageDownloadText: TextView? = itemView.findViewById(R.id.home_storage_download_text)
+        private val alternateStoragePill: View? = itemView.findViewById(R.id.alternate_home_storage_pill)
+        private val alternateStorageCacheText: TextView? = itemView.findViewById(R.id.alternate_home_storage_cache_text)
+        private val alternateStorageDownloadText: TextView? = itemView.findViewById(R.id.alternate_home_storage_download_text)
+        private var storageJob: kotlinx.coroutines.Job? = null
+
         private val topPadding: View? = itemView.findViewById(R.id.home_padding)
 
         private val alternativeAccountPadding: View? =
@@ -652,6 +662,45 @@ class HomeParentItemAdapterPreview(
                     }
                 })
             }
+
+            val openStorageDialog = View.OnClickListener { v ->
+                HomeStorageManager.showStorageDetailsDialog(v.context) {
+                    HomeStorageManager.refresh(v.context)
+                }
+            }
+            storagePill?.setOnClickListener(openStorageDialog)
+            alternateStoragePill?.setOnClickListener(openStorageDialog)
+
+            fun applyStorageSummary(summary: HomeStorageManager.StorageSummary?) {
+                val cacheStr = HomeStorageManager.formatCompact(summary?.totalCacheBytes ?: 0L)
+                val dlStr = HomeStorageManager.formatCompact(summary?.downloadBytes ?: 0L)
+                storageCacheText?.text = cacheStr
+                storageDownloadText?.text = dlStr
+                alternateStorageCacheText?.text = cacheStr
+                alternateStorageDownloadText?.text = dlStr
+            }
+
+            applyStorageSummary(HomeStorageManager.summaryFlow.value)
+            HomeStorageManager.refresh(itemView.context)
+
+            itemView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    storageJob?.cancel()
+                    storageJob = kotlinx.coroutines.CoroutineScope(
+                        kotlinx.coroutines.Dispatchers.Main.immediate
+                    ).launch {
+                        HomeStorageManager.summaryFlow.collect { summary ->
+                            applyStorageSummary(summary)
+                        }
+                    }
+                    HomeStorageManager.refresh(v.context)
+                }
+
+                override fun onViewDetachedFromWindow(v: View) {
+                    storageJob?.cancel()
+                    storageJob = null
+                }
+            })
         }
 
         private fun updatePreview(preview: Resource<Pair<Boolean, List<LoadResponse>>>) {

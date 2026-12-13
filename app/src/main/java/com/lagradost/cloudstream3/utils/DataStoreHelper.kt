@@ -16,6 +16,7 @@ import com.lagradost.cloudstream3.CloudStreamApp.Companion.setKeyClass
 import com.lagradost.cloudstream3.CommonActivity.showToast
 import com.lagradost.cloudstream3.DubStatus
 import com.lagradost.cloudstream3.EpisodeResponse
+import com.lagradost.cloudstream3.LightModeState
 import com.lagradost.cloudstream3.MainActivity
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.Score
@@ -111,9 +112,14 @@ object DataStoreHelper {
 
     var searchPreferenceProviders: List<String>
         get() {
-            val ret = searchPreferenceProvidersStrings
+            val validForMode = context?.filterProviderByPreferredMedia(hasHomePageIsRequired = false)
+                ?.map { it.name }
+                ?.toSet()
+            val ret = searchPreferenceProvidersStrings.let { list ->
+                if (validForMode != null) list.filter { validForMode.contains(it) } else list
+            }
             return ret.ifEmpty {
-                context?.filterProviderByPreferredMedia()?.map { it.name } ?: emptyList()
+                validForMode?.toList() ?: emptyList()
             }
         }
         set(value) {
@@ -125,7 +131,12 @@ object DataStoreHelper {
         listOf(TvType.Movie, TvType.TvSeries).map { it.name })
 
     var searchPreferenceTags: List<TvType>
-        get() = deserializeTv(searchPreferenceTagsStrings)
+        get() = if (isLightMode) {
+            listOf(TvType.NSFW)
+        } else {
+            deserializeTv(searchPreferenceTagsStrings).filter { it != TvType.NSFW }
+                .ifEmpty { listOf(TvType.Movie, TvType.TvSeries) }
+        }
         set(value) {
             searchPreferenceTagsStrings = serializeTv(value)
         }
@@ -135,7 +146,12 @@ object DataStoreHelper {
         listOf(TvType.Movie, TvType.TvSeries).map { it.name })
 
     var homePreference: List<TvType>
-        get() = deserializeTv(homePreferenceStrings)
+        get() = if (isLightMode) {
+            listOf(TvType.NSFW)
+        } else {
+            deserializeTv(homePreferenceStrings).filter { it != TvType.NSFW }
+                .ifEmpty { listOf(TvType.Movie, TvType.TvSeries) }
+        }
         set(value) {
             homePreferenceStrings = serializeTv(value)
         }
@@ -173,16 +189,29 @@ object DataStoreHelper {
         @JsonProperty("lockPin") @SerialName("lockPin") val lockPin: String? = null,
     ) {
         @get:JsonIgnore
-        val image get() = customImage?.let { UiImage.Image(it) } ?:
+        val image get() = if (keyIndex == LIGHT_MODE_ACCOUNT_KEY_INDEX) {
+            UiImage.Drawable(R.drawable.light_mode_scenery)
+        } else customImage?.let { UiImage.Image(it) } ?:
             profileImages.getOrNull(defaultImageIndex)?.let {
                 UiImage.Drawable(it)
             } ?: UiImage.Drawable(profileImages.first())
     }
 
     const val TAG = "data_store_helper"
+    const val LIGHT_MODE_ACCOUNT_KEY_INDEX = -69
     var accounts by PreferenceDelegate("$TAG/account", arrayOf<Account>())
     var selectedKeyIndex by PreferenceDelegate("$TAG/account_key_index", 0)
     var unlimitedMode by PreferenceDelegate("$TAG/unlimited_mode", false)
+    var autoDownloadNextEpisode by PreferenceDelegate("$TAG/auto_download_next_episode", false)
+    var frameGenMode by PreferenceDelegate("$TAG/frame_gen_mode", 0)
+    var frameGenTarget by PreferenceDelegate("$TAG/frame_gen_target", 0)
+    var frameGenOptionsJson by PreferenceDelegate("$TAG/frame_gen_options_json", "")
+    var showFpsOverlay by PreferenceDelegate("$TAG/show_fps_overlay", false)
+    var lightModePassHash by PreferenceDelegate("$TAG/light_mode_pass_hash", "")
+    val isLightMode: Boolean
+        get() = (selectedKeyIndex == LIGHT_MODE_ACCOUNT_KEY_INDEX).also {
+            LightModeState.isActive = it
+        }
     val currentAccount: String get() = selectedKeyIndex.toString()
 
     private val _selectedAccountNumberFlow = MutableStateFlow(0)
@@ -205,8 +234,12 @@ object DataStoreHelper {
         }
 
     fun setAccount(account: Account, showToast : Boolean = true) {
+        val wasLightMode = isLightMode
         val homepage = currentHomePage
         selectedKeyIndex = account.keyIndex
+        val nowLightMode = isLightMode
+        LightModeState.isActive = nowLightMode
+        LightModeAutoCloseManager.onAccountChanged(nowLightMode)
         AccountManager.updateAccountIds()
         if(showToast) {
             showToast(context?.getString(R.string.logged_account, account.name) ?: account.name)
@@ -214,11 +247,19 @@ object DataStoreHelper {
         MainActivity.bookmarksUpdatedEvent(true)
         MainActivity.reloadLibraryEvent(true)
         val oldAccount = accounts.find { it.keyIndex == account.keyIndex }
-        if (oldAccount != null && currentHomePage != homepage) {
-            // This is not a new account, and the homepage has changed, reload it
+        if (wasLightMode != nowLightMode || (oldAccount != null && currentHomePage != homepage)) {
+            // Mode switched or homepage changed — always reload home
             MainActivity.reloadHomeEvent(true)
         }
         _selectedAccountNumberFlow.value += 1
+    }
+
+    fun getLightModeAccount(ctx: Context? = context): Account {
+        return Account(
+            keyIndex = LIGHT_MODE_ACCOUNT_KEY_INDEX,
+            name = ctx?.getString(R.string.light_mode) ?: "Light Mode",
+            defaultImageIndex = 0,
+        )
     }
 
     fun getDefaultAccount(context: Context): Account {
@@ -241,6 +282,9 @@ object DataStoreHelper {
 
     /** Gets the current selected account (or default), may return null if context is null and the user is using the default account */
     fun getCurrentAccount(): Account? {
+        if (isLightMode) {
+            return getLightModeAccount(context)
+        }
         return (context?.let {
             getAccounts(it)
         } ?: accounts.toList()).firstNotNullOfOrNull { account ->
@@ -839,4 +883,69 @@ object DataStoreHelper {
     var pinnedProviders: Array<String>
         get() = getKey<Array<String>>(USER_PINNED_PROVIDERS) ?: emptyArray<String>()
         set(value) = setKey(USER_PINNED_PROVIDERS, value)
+
+    /** Channels removed from the channel selector individually (when one extension file provides several channels). */
+    var hiddenChannels: Array<String>
+        get() = getKey<Array<String>>("$TAG/hidden_channels") ?: emptyArray<String>()
+        set(value) = setKey("$TAG/hidden_channels", value)
+
+    @Serializable
+    data class RememberedServer(
+        @JsonProperty("source") @SerialName("source") val source: String,
+        @JsonProperty("name") @SerialName("name") val name: String,
+        @JsonProperty("type") @SerialName("type") val type: Int,
+        @JsonProperty("quality") @SerialName("quality") val quality: Int,
+    )
+
+    private fun normalizeServerName(name: String): String =
+        name.replace(Regex("\\b\\d+\\b"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .lowercase()
+
+    fun saveLastServer(epId: Int?, parentId: Int?, link: ExtractorLink?) {
+        if (link == null) return
+        if (link.source.equals("Cached", ignoreCase = true) ||
+            link.source.equals("Downloaded", ignoreCase = true) ||
+            link.url.startsWith("https://cached.unlimited.local/")
+        ) return
+        val entry = RememberedServer(
+            source = link.source.trim(),
+            name = link.name.trim(),
+            type = link.type.ordinal,
+            quality = link.quality,
+        )
+        if (epId != null) {
+            setKey("$currentAccount/last_server_ep", epId.toString(), entry)
+        }
+        if (parentId != null) {
+            setKey("$currentAccount/last_server_show", parentId.toString(), entry)
+        }
+    }
+
+    fun getLastServer(epId: Int?, parentId: Int?): RememberedServer? {
+        if (epId != null) {
+            getKey<RememberedServer>("$currentAccount/last_server_ep", epId.toString())?.let {
+                return it
+            }
+        }
+        if (parentId != null) {
+            getKey<RememberedServer>("$currentAccount/last_server_show", parentId.toString())?.let {
+                return it
+            }
+        }
+        return null
+    }
+
+    fun serverMatchScore(link: ExtractorLink?, remembered: RememberedServer?): Int {
+        if (link == null || remembered == null) return 0
+        val sameSource = link.source.trim().equals(remembered.source, ignoreCase = true)
+        if (!sameSource) return 0
+        if (link.name.trim().equals(remembered.name, ignoreCase = true)) return 3
+        val normLink = normalizeServerName(link.name)
+        val normRem = normalizeServerName(remembered.name)
+        if (normLink.isNotBlank() && normLink == normRem) return 2
+        if (link.type.ordinal == remembered.type) return 1
+        return 0
+    }
 }

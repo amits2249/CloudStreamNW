@@ -157,6 +157,7 @@ class EpisodeAdapter(
                     }
 
                     downloadButton.isVisible = hasDownloadSupport
+                    downloadButton.resetView()
                     downloadButton.setDefaultClickListener(
                         DownloadObjects.DownloadEpisodeCached(
                             name = item.name,
@@ -198,8 +199,6 @@ class EpisodeAdapter(
                     }
 
                     val status = VideoDownloadManager.downloadStatus[item.id]
-                    downloadButton.resetView()
-                    downloadButton.setPersistentId(item.id)
                     downloadButton.setStatus(status)
 
                     val name =
@@ -378,6 +377,7 @@ class EpisodeAdapter(
 
                 binding.apply {
                     downloadButton.isVisible = hasDownloadSupport
+                    downloadButton.resetView()
                     downloadButton.setDefaultClickListener(
                         DownloadObjects.DownloadEpisodeCached(
                             name = item.name,
@@ -419,8 +419,6 @@ class EpisodeAdapter(
                     }
 
                     val status = VideoDownloadManager.downloadStatus[item.id]
-                    downloadButton.resetView()
-                    downloadButton.setPersistentId(item.id)
                     downloadButton.setStatus(status)
 
                     val name =

@@ -10,6 +10,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.CommonActivity.loadThemes
+import com.lagradost.cloudstream3.LightModeState
 import com.lagradost.cloudstream3.MainActivity
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.ui.settings.Globals.PHONE
@@ -71,6 +72,20 @@ class AccountSelectActivity2 : FragmentActivity(), BiometricCallback {
         setNavigationBarColorCompat(R.attr.primaryBlackBackground)
 
         /**
+         * Never auto-enter Light Mode on cold startup without password verification.
+         * Reset to the default account if the app was previously closed while in Light Mode.
+         */
+        if (
+            !hasLoggedIn &&
+            !isFromMainActivity &&
+            !isEditingFromMainActivity &&
+            DataStoreHelper.selectedKeyIndex == DataStoreHelper.LIGHT_MODE_ACCOUNT_KEY_INDEX
+        ) {
+            DataStoreHelper.selectedKeyIndex = 0
+        }
+        LightModeState.isActive = DataStoreHelper.isLightMode
+
+        /**
          * To avoid touching the UI layer, we use the raw state before the viewmodel is created
          * to enable us to skip account selection but still use the ergonomics of AccountState
          * */
@@ -94,6 +109,12 @@ class AccountSelectActivity2 : FragmentActivity(), BiometricCallback {
         )
 
         val settings = AppSettings(this)
+        if (!settings.security.nsfwMode.get() &&
+            DataStoreHelper.selectedKeyIndex == DataStoreHelper.LIGHT_MODE_ACCOUNT_KEY_INDEX
+        ) {
+            DataStoreHelper.selectedKeyIndex = 0
+            LightModeState.isActive = false
+        }
         val skipAccountSelection = settings.security.skipAccountSelection.get()
 
         /** Don't show account selection if there is only one account that exists */

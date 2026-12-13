@@ -100,6 +100,7 @@ import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.openBrowser
 import com.lagradost.cloudstream3.CommonActivity.activity
 import com.lagradost.cloudstream3.PROVIDER_STATUS_DOWN
+import com.lagradost.cloudstream3.LightModeState
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.plugins.PluginManager
@@ -801,6 +802,10 @@ object ExtensionsScreen : Screen {
         ) {
             var first = true
             for ((text, types) in contentTypes) {
+                val isNsfwType = types.contains(TvType.NSFW)
+                if (LightModeState.isActive != isNsfwType) {
+                    continue
+                }
                 if (types.none(derivedState::containsType)) {
                     continue
                 }

@@ -147,10 +147,19 @@ class SearchFragment : BaseFragment<FragmentSearchBinding>(
         super.onDestroyView()
     }
 
+    private var lastLightModeState: Boolean = DataStoreHelper.isLightMode
+
     override fun onResume() {
         super.onResume()
         searchViewModel.clearSuggestions()
         afterPluginsLoadedEvent += ::reloadRepos
+        val currentLightMode = DataStoreHelper.isLightMode
+        if (currentLightMode != lastLightModeState) {
+            lastLightModeState = currentLightMode
+            searchViewModel.clearSearch()
+            searchViewModel.updateHistory()
+            reloadRepos()
+        }
     }
 
     override fun onStop() {
@@ -172,21 +181,16 @@ class SearchFragment : BaseFragment<FragmentSearchBinding>(
         // don't resume state from prev search
         (binding?.searchMasterRecycler?.adapter as? BaseAdapter<*, *>)?.clearState()
         context?.let { ctx ->
-            val default = enumValues<TvType>().sorted().filter { it != TvType.NSFW }
-                .map { it.ordinal.toString() }.toSet()
-            val preferredTypes = (PreferenceManager.getDefaultSharedPreferences(ctx)
-                .getStringSet(this.getString(R.string.prefer_media_type_key), default)
-                ?.ifEmpty { default } ?: default)
-                .mapNotNull { it.toIntOrNull() ?: return@mapNotNull null }
-
+            val validForMode = ctx.filterProviderByPreferredMedia(hasHomePageIsRequired = false)
+            val validNames = validForMode.map { it.name }.toSet()
             val settings = ctx.getApiSettings()
 
-            val notFilteredBySelectedTypes = selectedApis.filter { name ->
-                settings.contains(name)
-            }.map { name ->
+            val effectiveSelectedApis = selectedApis
+                .filter { validNames.contains(it) && settings.contains(it) }
+                .ifEmpty { validNames.filter { settings.contains(it) } }
+
+            val notFilteredBySelectedTypes = effectiveSelectedApis.map { name ->
                 name to getApiFromNameNull(name)?.supportedTypes
-            }.filter { (_, types) ->
-                types?.any { preferredTypes.contains(it.ordinal) } == true
             }
 
             searchViewModel.searchAndCancel(
@@ -203,7 +207,9 @@ class SearchFragment : BaseFragment<FragmentSearchBinding>(
 
     private fun reloadRepos(success: Boolean = false) = main {
         searchViewModel.reloadRepos()
-        context?.filterProviderByPreferredMedia()?.let { validAPIs ->
+        selectedSearchTypes = DataStoreHelper.searchPreferenceTags.toMutableList()
+        selectedApis = DataStoreHelper.searchPreferenceProviders.toMutableSet()
+        context?.filterProviderByPreferredMedia(hasHomePageIsRequired = false)?.let { validAPIs ->
             bindChips(
                 binding?.tvtypesChipsScroll?.tvtypesChips,
                 selectedSearchTypes,

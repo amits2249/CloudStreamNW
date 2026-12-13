@@ -162,6 +162,10 @@
     <string name="swipe_to_change_settings_des">Slide up or down on the left or right side to change brightness or volume</string>
     <string name="autoplay_next_settings">Autoplay next episode</string>
     <string name="autoplay_next_settings_des">Start the next episode when the current one ends</string>
+    <string name="sleep_mode_settings">Sleep mode</string>
+    <string name="sleep_mode_settings_des">After 1 hour of watching without touching the screen, shows a 1-minute countdown warning, then pauses playback and locks the device</string>
+    <string name="sleep_mode_lock_permission_title">Instant screen lock permission</string>
+    <string name="sleep_mode_device_admin_desc">Allows CloudStream Sleep Mode to immediately lock the screen when you fall asleep watching.</string>
     <string name="auto_skip_popup_settings">Auto skip</string>
     <string name="auto_skip_popup_settings_des">Automatically skip openings and endings after a countdown. Cancel by tapping the screen or pressing any key.</string>
     <string name="auto_skip_countdown_settings">Auto-skip countdown (Seconds)</string>
@@ -425,7 +429,21 @@
     <string name="switch_account">Switch account</string>
     <string name="add_account">Add account</string>
     <string name="light_mode">Light Mode</string>
+    <string name="nsfw_mode_summary">Show Light Mode profile in account selector</string>
+    <string name="light_mode_enter_password">Enter password</string>
+    <string name="light_mode_create_password">Create password</string>
+    <string name="light_mode_confirm_password">Confirm password</string>
+    <string name="light_mode_password_mismatch">Passwords do not match</string>
+    <string name="light_mode_password_incorrect">Incorrect password</string>
+    <string name="light_mode_enter_button">Enter</string>
     <string name="unlimited_mode">Unlimited Mode</string>
+    <string name="stats_for_nerds">Stats for Nerds</string>
+    <string name="stats_pause_cache">Pause</string>
+    <string name="stats_resume_cache">Resume</string>
+    <string name="copy_link">Copy</string>
+    <string name="copied_video_link">Copied video link</string>
+    <string name="multi_thread_downloads_title">Multi-threaded downloading (8 threads)</string>
+    <string name="multi_thread_downloads_desc">Use 8 parallel connections for downloads and for Unlimited Mode video caching (auto falls back to 1 thread if unsupported)</string>
     <string name="create_account">Create account</string>
     <string name="add_sync">Add tracking</string>
     <string name="added_sync_format" formatted="true">Added %s</string>

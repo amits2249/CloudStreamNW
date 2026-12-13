@@ -76,7 +76,9 @@ object DownloadButtonSetup {
 
             DOWNLOAD_ACTION_RESUME_DOWNLOAD -> {
                 activity?.let { ctx ->
-                    if (VideoDownloadManager.downloadStatus.containsKey(id) && VideoDownloadManager.downloadStatus[id] == VideoDownloadManager.DownloadType.IsPaused) {
+                    if (VideoDownloadManager.downloadStatus[id] == VideoDownloadManager.DownloadType.IsPaused &&
+                        VideoDownloadManager.currentDownloads.value.contains(id)
+                    ) {
                         VideoDownloadManager.downloadEvent.invoke(
                             Pair(click.data.id, VideoDownloadManager.DownloadActionType.Resume)
                         )

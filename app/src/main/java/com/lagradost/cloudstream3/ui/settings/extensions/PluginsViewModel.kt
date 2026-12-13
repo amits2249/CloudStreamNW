@@ -23,6 +23,7 @@ import com.lagradost.cloudstream3.utils.txt
 import com.lagradost.cloudstream3.utils.Coroutines.ioSafe
 import com.lagradost.cloudstream3.utils.Coroutines.main
 import com.lagradost.cloudstream3.utils.Coroutines.runOnMainThread
+import com.lagradost.cloudstream3.utils.DataStoreHelper
 import com.lagradost.cloudstream3.utils.Levenshtein
 import java.io.File
 
@@ -201,17 +202,15 @@ class PluginsViewModel : ViewModel() {
     }
 
     private suspend fun updatePluginListPrivate(context: Context, repositories: List<RepositoryData>) {
-        val isAdult = PreferenceManager.getDefaultSharedPreferences(context)
-            .getStringSet(context.getString(R.string.prefer_media_type_key), emptySet())
-            ?.contains(TvType.NSFW.ordinal.toString()) == true
+        val isLightMode = DataStoreHelper.isLightMode
 
         val plugins = repositories.flatMap { repositoryUrl ->
             getPlugins(repositoryUrl)
         }
 
         val list = plugins.filter {
-            // Show all non-nsfw plugins or all if nsfw is enabled
-            it.plugin.tvTypes?.contains(TvType.NSFW.name) != true || isAdult
+            val isNsfwPlugin = it.plugin.tvTypes?.contains(TvType.NSFW.name) == true
+            isNsfwPlugin == isLightMode
         }.map { plugin ->
             PluginViewData(plugin, isDownloaded(context, plugin.plugin.internalName, plugin.repositoryData.url))
         }

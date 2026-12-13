@@ -175,7 +175,7 @@ open class PieFetchButton(context: Context, attributeSet: AttributeSet) :
         this.progressText = textView
         this.setPersistentId(card.id)
         view.setOnClickListener {
-            if (isZeroBytes) {
+            if (isZeroBytes && currentStatus != DownloadStatusTell.IsDone) {
                 val localQueue = queue.value
                 val localInstances = downloadInstances.value
                 val id = card.id

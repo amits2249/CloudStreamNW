@@ -40,6 +40,7 @@ import com.lagradost.cloudstream3.MainActivity.Companion.afterPluginsLoadedEvent
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.Score
 import com.lagradost.cloudstream3.SearchResponse
+import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.base64Encode
 import com.lagradost.cloudstream3.databinding.FragmentResultBinding
 import com.lagradost.cloudstream3.databinding.FragmentResultSwipeBinding
@@ -120,6 +121,7 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
 
     /** Queue of pending actions that is deferred to after a custom path is set */
     private val pendingPathActions = ConcurrentLinkedDeque<Pair<Int, ResultEpisode>>()
+    private var pendingSmartBatchAction: (() -> Unit)? = null
 
     /**
      * Appends all actions to a queue, and asks for a user to enter the download folder if not already set up.
@@ -172,15 +174,20 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
     private val pathPicker = getChooseFolderLauncher { uri, path ->
         if (uri == null) {
             /** No path selected, clear the list without acting on it, canceling */
-            if (!pendingPathActions.isEmpty()) {
+            if (!pendingPathActions.isEmpty() || pendingSmartBatchAction != null) {
                 /** Only show on non-empty, just in case */
                 showToast(R.string.download_canceled)
                 pendingPathActions.clear()
+                pendingSmartBatchAction = null
             }
         } else {
             /** Select the folder, and dispatch everything */
             pickDownloadPath(uri, path)
             processPendingActions()
+            pendingSmartBatchAction?.let { action ->
+                pendingSmartBatchAction = null
+                action.invoke()
+            }
         }
     }
 
@@ -531,7 +538,7 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
             resultEpisodes.setRecycledViewPool(EpisodeAdapter.sharedPool)
             resultEpisodes.adapter =
                 EpisodeAdapter(
-                    api?.hasDownloadSupport == true,
+                    api?.hasDownloadSupport == true || api?.supportedTypes?.contains(TvType.Torrent) == true,
                     { episodeClick ->
                         when (episodeClick.action) {
                             ACTION_DOWNLOAD_EPISODE, ACTION_DOWNLOAD_MIRROR -> {
@@ -817,18 +824,31 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                 if (episodes is Resource.Success) {
                     (resultEpisodes.adapter as? EpisodeAdapter)?.submitList(episodes.value)
 
-                    // Show quality dialog with all sources
-                    resultBatchDownloadButton.setOnLongClickListener {
-                        ioSafe {
-                            val defaultSources = QualityProfileDialog.getAllDefaultSources()
-                            val activity = activity ?: return@ioSafe
-                            activity.runOnUiThread {
-                                QualityProfileDialog(
-                                    activity,
-                                    R.style.DialogFullscreenPlayer,
-                                    defaultSources,
-                                ).show()
+                    // Long press opens the Smart Batch Download Manager (resolves up to 15 episodes at a time,
+                    // groups by common server with MB/GB totals, and lets user tick or download all)
+                    resultBatchDownloadButton.setOnLongClickListener { view ->
+                        val act = activity ?: return@setOnLongClickListener true
+                        val openSmartBatch = {
+                            val allEps = viewModel.getAllCurrentSeasonEpisodes().ifEmpty { episodes.value }
+                            com.lagradost.cloudstream3.ui.download.SmartBatchDownloadDialog.show(
+                                activity = act,
+                                allEpisodesInput = allEps,
+                                response = viewModel.getLoadedResponse(),
+                            )
+                        }
+                        val (_, path) = act.getBasePath()
+                        if (path == null) {
+                            pendingSmartBatchAction = openSmartBatch
+                            try {
+                                showToast(R.string.download_path_pref)
+                                pathPicker.launch(Uri.EMPTY)
+                            } catch (t: Throwable) {
+                                logError(t)
+                                pendingSmartBatchAction = null
+                                openSmartBatch()
                             }
+                        } else {
+                            openSmartBatch()
                         }
 
                         true
@@ -871,7 +891,10 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
             resultBinding?.apply {
                 resultPlayMovie.isVisible = data is Resource.Success
                 downloadButton.isVisible =
-                    data is Resource.Success && viewModel.currentRepo?.api?.hasDownloadSupport == true
+                    data is Resource.Success && (
+                        viewModel.currentRepo?.api?.hasDownloadSupport == true ||
+                            viewModel.currentRepo?.api?.supportedTypes?.contains(TvType.Torrent) == true
+                        )
 
                 (data as? Resource.Success)?.value?.let { (text, ep) ->
                     resultPlayMovie.setText(text)

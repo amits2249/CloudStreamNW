@@ -141,18 +141,23 @@ abstract class BaseFetchButton(context: Context, attributeSet: AttributeSet) :
             } else {
                 if (doSetProgress) {
                     progressText?.apply {
-                        val currentFormattedSizeString =
-                            formatShortFileSize(context, downloadedBytes)
-                        val totalFormattedSizeString = formatShortFileSize(context, totalBytes)
-                        text =
-                                // if (isTextPercentage) "%d%%".format(setCurrentBytes * 100L / setTotalBytes) else
-                            context?.getString(R.string.download_size_format)
-                                ?.format(currentFormattedSizeString, totalFormattedSizeString)
+                        isVisible = true
+                        text = formatMbProgress(downloadedBytes, totalBytes)
                     }
                 }
             }
 
             progressBar.startAnimation(animation)
+        }
+    }
+
+    protected fun formatMbProgress(downloadedBytes: Long, totalBytes: Long): String {
+        val dlMb = downloadedBytes.toDouble() / (1024.0 * 1024.0)
+        return if (totalBytes > 0L) {
+            val totalMb = totalBytes.toDouble() / (1024.0 * 1024.0)
+            String.format(java.util.Locale.US, "%.1f MB / %.1f MB", dlMb, totalMb)
+        } else {
+            String.format(java.util.Locale.US, "%.1f MB", dlMb)
         }
     }
 

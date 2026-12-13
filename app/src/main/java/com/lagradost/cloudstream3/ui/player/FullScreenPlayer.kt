@@ -25,6 +25,7 @@ import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.AlphaAnimation
 import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AlertDialog
 import androidx.core.graphics.blue
@@ -49,6 +50,10 @@ import com.lagradost.cloudstream3.databinding.SubtitleOffsetBinding
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.ui.player.GeneratorPlayer.Companion.subsProvidersIsActive
 import com.lagradost.cloudstream3.ui.player.source_priority.QualityDataHelper
+import com.lagradost.cloudstream3.ui.player.framegen.FrameGenAfrHelper
+import com.lagradost.cloudstream3.ui.player.framegen.FrameGenController
+import com.lagradost.cloudstream3.ui.player.framegen.FrameGenDialog
+import com.lagradost.cloudstream3.ui.player.framegen.FrameGenMode
 import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.PHONE
 import com.lagradost.cloudstream3.ui.settings.Globals.TV
@@ -231,11 +236,102 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
         }
     }
 
+    private var statsForNerdsOverlay: StatsForNerdsOverlay? = null
+    private var fpsOverlayView: TextView? = null
+    private val fpsOverlayHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var lastSyncedAfrTargetFps: Int = -1
+    private var lastSyncedAfrModeId: Int = -1
+    private val fpsOverlayTicker = object : Runnable {
+        override fun run() {
+            val view = fpsOverlayView
+            val csPlayer = player as? CS3IPlayer
+            val live = csPlayer?.getFrameGenLiveState()
+            if (live != null && live.mode != FrameGenMode.OFF && live.targetFps > 0) {
+                if (live.targetFps != lastSyncedAfrTargetFps || live.mode.id != lastSyncedAfrModeId) {
+                    lastSyncedAfrTargetFps = live.targetFps
+                    lastSyncedAfrModeId = live.mode.id
+                    syncFrameGenAfr()
+                }
+            }
+            if (view != null) {
+                if (!DataStoreHelper.showFpsOverlay) {
+                    view.visibility = View.GONE
+                } else {
+                    view.visibility = View.VISIBLE
+                    val fps = csPlayer?.getLiveOutputFps() ?: 0f
+                    val rounded = kotlin.math.round(fps).toInt()
+                    view.text = if (rounded > 0) "FPS: $rounded" else "FPS: --"
+                }
+            }
+            // Keep running lightweight 1s AFR monitor when FrameGen is active even if FPS overlay is off
+            val fgActive = FrameGenController.currentSavedMode() != FrameGenMode.OFF
+            if (DataStoreHelper.showFpsOverlay || fgActive) {
+                fpsOverlayHandler.postDelayed(this, if (DataStoreHelper.showFpsOverlay) 400L else 1500L)
+            }
+        }
+    }
+
+    private fun updateFpsOverlay(show: Boolean) {
+        fpsOverlayHandler.removeCallbacks(fpsOverlayTicker)
+        val view = fpsOverlayView
+        val fgActive = FrameGenController.currentSavedMode() != FrameGenMode.OFF
+        if (view != null) {
+            view.visibility = if (show) View.VISIBLE else View.GONE
+        }
+        if (show || fgActive) {
+            fpsOverlayTicker.run()
+        }
+    }
+
+    private fun updateFrameGenButtonLabel() {
+        val mode = FrameGenController.currentSavedMode()
+        playerBinding?.playerFrameGenBtt?.text = if (mode == FrameGenMode.OFF) {
+            "Frame Gen"
+        } else {
+            "FG • ${mode.shortLabel}"
+        }
+        syncFrameGenAfr()
+    }
+
+    private fun syncFrameGenAfr() {
+        val act = activity ?: return
+        val csPlayer = player as? CS3IPlayer
+        val mode = FrameGenController.currentSavedMode()
+        val target = FrameGenController.currentSavedTarget()
+        val opts = FrameGenController.currentSavedOptions()
+        val live = csPlayer?.getFrameGenLiveState()
+        val srcFps = live?.sourceFps?.takeIf { it > 5f } ?: 24f
+        val curHz = FrameGenController.detectDisplayRefreshHz(act)
+        val desiredFps = live?.targetFps?.takeIf { it > 0 } ?: target.resolveTargetFps(srcFps, curHz)
+        val active = mode != FrameGenMode.OFF
+        val appliedHz = FrameGenAfrHelper.applyForTargetFps(
+            activity = act,
+            enabled = opts.afrEnabled,
+            targetFps = desiredFps,
+            activeFrameGen = active,
+        )
+        FrameGenAfrHelper.applySurfaceFrameRate(playerHostView, desiredFps, active)
+        csPlayer?.updateFrameGenDisplayHz(appliedHz)
+        if (active) {
+            updateFpsOverlay(DataStoreHelper.showFpsOverlay)
+        }
+    }
+
     override fun onDestroyView() {
+        PlayerSleepModeManager.detach()
+        FrameGenAfrHelper.restoreDefault(activity)
+        fpsOverlayHandler.removeCallbacks(fpsOverlayTicker)
+        fpsOverlayView = null
+        statsForNerdsOverlay?.release()
+        statsForNerdsOverlay = null
         playerHostView?.releaseOverlayLayoutListener()
         playerBinding = null
         super.onDestroyView()
     }
+
+    open fun onAutoDownloadNextChanged(enabled: Boolean) {}
+
+    open fun getAutoDownloadNextStatus(): String? = null
 
     open fun showMirrorsDialogue() {
         onPlayerInteraction()
@@ -1105,7 +1201,9 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
      * (tap, swipe or key press). Lets subclasses abort automatic actions
      * such as the auto-skip countdown.
      */
-    override fun onPlayerInteraction() {}
+    override fun onPlayerInteraction() {
+        PlayerSleepModeManager.notifyUserInteraction()
+    }
 
     override fun onSingleTap() {
         onPlayerInteraction()
@@ -1536,11 +1634,91 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
                 showCompressorDialog()
             }
 
-            playerSkipOp.setOnClickListener {
+            fpsOverlayView = view.findViewById(R.id.player_fps_overlay)
+            updateFpsOverlay(DataStoreHelper.showFpsOverlay)
+            updateFrameGenButtonLabel()
+
+            activity?.let { act ->
+                PlayerSleepModeManager.attach(
+                    activity = act,
+                    isPlaying = { player.getIsPlaying() },
+                    pausePlayback = { player.handleEvent(CSPlayerEvent.Pause) },
+                )
+            }
+
+            playerFrameGenBtt.setOnClickListener {
                 onPlayerInteraction()
                 autoHide()
-                skipOp()
+                val ctx = context ?: return@setOnClickListener
+                val csPlayer = player as? CS3IPlayer
+                val currentMode = FrameGenController.currentSavedMode()
+                val nextMode = if (currentMode == FrameGenMode.OFF) {
+                    FrameGenController.currentLastActiveMode()
+                } else {
+                    FrameGenMode.OFF
+                }
+                val target = FrameGenController.currentSavedTarget()
+                val options = FrameGenController.currentSavedOptions()
+                csPlayer?.applyFrameGenConfig(ctx, nextMode, target, options)
+                    ?: FrameGenController.saveSettings(nextMode, target, options)
+                updateFrameGenButtonLabel()
+                val msg = if (nextMode == FrameGenMode.OFF) {
+                    "Frame Gen: OFF"
+                } else {
+                    "Frame Gen: ON (${nextMode.shortLabel})"
+                }
+                com.lagradost.cloudstream3.CommonActivity.showToast(msg, android.widget.Toast.LENGTH_SHORT)
             }
+
+            playerFrameGenBtt.setOnLongClickListener {
+                onPlayerInteraction()
+                autoHide()
+                val ctx = context ?: return@setOnLongClickListener true
+                val csPlayer = player as? CS3IPlayer
+                val displayHz = FrameGenController.detectDisplayRefreshHz(ctx)
+                val liveState = csPlayer?.getFrameGenLiveState()
+                    ?: FrameGenController.liveState.value
+                FrameGenDialog.show(
+                    context = ctx,
+                    displayHz = displayHz,
+                    liveState = liveState,
+                    onConfigChanged = { mode, target, options ->
+                        csPlayer?.applyFrameGenConfig(ctx, mode, target, options)
+                            ?: FrameGenController.saveSettings(mode, target, options)
+                        updateFrameGenButtonLabel()
+                    },
+                    onFpsOverlayToggled = { show ->
+                        updateFpsOverlay(show)
+                    }
+                )
+                true
+            }
+
+            view.findViewById<View>(R.id.stats_for_nerds_panel)?.let { panelView ->
+                statsForNerdsOverlay = StatsForNerdsOverlay(
+                    panelRoot = panelView,
+                    playerProvider = { player as? CS3IPlayer },
+                    viewportProvider = {
+                        val pv = playerHostView
+                        (pv?.width ?: 0) to (pv?.height ?: 0)
+                    },
+                    onAutoDownloadNextChanged = { enabled ->
+                        onAutoDownloadNextChanged(enabled)
+                    },
+                    autoDownloadNextStatusProvider = {
+                        getAutoDownloadNextStatus()
+                    }
+                )
+            }
+
+            playerStatsBtt.setOnClickListener {
+                onPlayerInteraction()
+                autoHide()
+                statsForNerdsOverlay?.toggle()
+            }
+
+            playerSkipOp.isVisible = false
+            playerSkipOp.setOnClickListener(null)
 
             playerSkipEpisode.setOnClickListener {
                 onPlayerInteraction()
@@ -1655,7 +1833,7 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
         updateOrientation()
     }
 
-    private fun toggleEpisodesOverlay(show: Boolean) {
+    protected fun toggleEpisodesOverlay(show: Boolean, resumePlayback: Boolean = true) {
         if (show) onPlayerInteraction()
         if (show && !isShowingEpisodeOverlay) {
             previousPlayStatus = player.getIsPlaying()
@@ -1664,7 +1842,7 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
             isShowingEpisodeOverlay = true
             animateEpisodesOverlay(true)
         } else if (isShowingEpisodeOverlay) {
-            if (previousPlayStatus) player.handleEvent(CSPlayerEvent.Play)
+            if (resumePlayback && previousPlayStatus) player.handleEvent(CSPlayerEvent.Play)
             isShowingEpisodeOverlay = false
             animateEpisodesOverlay(false)
         }

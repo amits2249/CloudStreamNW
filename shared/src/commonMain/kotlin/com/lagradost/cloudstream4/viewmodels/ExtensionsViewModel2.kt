@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.lagradost.cloudstream3.InternalAPI
+import com.lagradost.cloudstream3.LightModeState
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.utils.Levenshtein
 import com.lagradost.cloudstream4.AppSettings
@@ -200,9 +201,11 @@ data class FilterPlugin(
     /** We filter by the inverse, as that makes is easy to initalize it as all = {} */
     val removeLanguages: PersistentSet<String> = persistentSetOf(),
 ) : Function1<Plugin, Boolean> {
-    override fun invoke(plugin: Plugin): Boolean =
+    override fun invoke(plugin: Plugin): Boolean {
+        val isNsfwPlugin = plugin.info.tvTypes.contains(TvType.NSFW)
+        if (LightModeState.isActive != isNsfwPlugin) return false
         /** Filter by repository */
-        (repository == null || (plugin.repository == repository)) &&
+        return (repository == null || (plugin.repository == repository)) &&
                 /** Filter by type */
                 (if (plugin.info.tvTypes.isEmpty()) {
                     /**
@@ -218,6 +221,7 @@ data class FilterPlugin(
                     ?: removeLanguages.contains("")) &&
                 /** Filter by query */
                 query(plugin)
+    }
 }
 
 @Immutable
@@ -681,10 +685,8 @@ class ExtensionsViewModel2(
              * Moreover, we only filter remove plugins, as you should always have access to "local"
              * plugins
              * */
-            val includeNSFW =
-                settings.provider.preferredMedia.get().contains(TvType.NSFW.ordinal.toString())
-            val filteredPluginsFetched = if (includeNSFW) {
-                pluginsFetched
+            val filteredPluginsFetched = if (LightModeState.isActive) {
+                pluginsFetched.filter { it.info.tvTypes.contains(TvType.NSFW) }
             } else {
                 pluginsFetched.filterNot { it.info.tvTypes.contains(TvType.NSFW) }
             }

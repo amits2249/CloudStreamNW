@@ -45,15 +45,16 @@
             android:layout_height="wrap_content"
             android:layout_gravity="center"
             android:gravity="center"
-            android:letterSpacing="0.09"
-            android:paddingStart="5dp"
+            android:letterSpacing="0.03"
+            android:maxLines="1"
+            android:paddingStart="6dp"
             android:paddingEnd="5dp"
             android:textAllCaps="false"
             android:textColor="?attr/textColor"
-            android:textSize="15sp"
+            android:textSize="13sp"
             android:textStyle="bold"
             android:visibility="gone"
-            tools:text="68%"
+            tools:text="124.5 MB / 850.2 MB"
             tools:visibility="visible" />
     </LinearLayout>
 

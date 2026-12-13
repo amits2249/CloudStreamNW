@@ -48,7 +48,7 @@ import kotlin.time.Duration.Companion.seconds
 class DownloadQueueService : Service() {
     companion object {
         const val TAG = "DownloadQueueService"
-        const val DOWNLOAD_QUEUE_CHANNEL_ID = "cloudstream3.download.queue"
+        const val DOWNLOAD_QUEUE_CHANNEL_ID = "cloudstream3.download.queue.silent"
         const val DOWNLOAD_QUEUE_CHANNEL_NAME = "Download queue service"
         const val DOWNLOAD_QUEUE_CHANNEL_DESCRIPTION = "App download queue notification."
         const val DOWNLOAD_QUEUE_NOTIFICATION_ID = 917194232 // Random unique
@@ -95,9 +95,10 @@ class DownloadQueueService : Service() {
             .setColorized(false)
             .setOnlyAlertOnce(true)
             .setSilent(true)
+            .setSound(null)
+            .setDefaults(0)
             .setShowWhen(false)
-            // If low priority then the notification might not show :(
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setColor(this.colorFromAttribute(R.attr.colorPrimary))
             .setContentText(activeDownloads)
             .setSubText(activeQueue)
@@ -147,6 +148,12 @@ class DownloadQueueService : Service() {
         val context: Context = this // To make code more readable
 
         Log.d(TAG, "Download queue service started.")
+        if (SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            runCatching {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+                nm.deleteNotificationChannel("cloudstream3.download.queue")
+            }
+        }
         this.createNotificationChannel(
             DOWNLOAD_QUEUE_CHANNEL_ID,
             DOWNLOAD_QUEUE_CHANNEL_NAME,
@@ -181,10 +188,9 @@ class DownloadQueueService : Service() {
                 }
             }
 
-            debugWarning({ timeTaken == null || timeTaken > 3_000 }, {
-                "Abnormally long downloader startup time of: ${timeTaken ?: timeout.inWholeMilliseconds}ms"
-            })
-            debugAssert({ timeTaken == null }, { "Downloader startup should not time out" })
+            if (timeTaken == null || timeTaken > 3_000) {
+                Log.w(TAG, "Downloader plugin startup wait took ${timeTaken ?: timeout.inWholeMilliseconds}ms")
+            }
 
             totalDownloadFlow
                 .debounce { (instances, queue) ->
@@ -221,15 +227,19 @@ class DownloadQueueService : Service() {
                         queue.size
                     )
 
-                    // Cant start multiple downloads at once. If this is rerun it may start too many downloads.
+                    // Pop and start outside MutableStateFlow.update{} so CAS retries never pop twice
                     if (newDownloads > 0) {
-                        _downloadInstances.update { instances ->
+                        val started = ArrayList<VideoDownloadManager.EpisodeDownloadInstance>(newDownloads)
+                        repeat(newDownloads) {
                             val downloadInstance = DownloadQueueManager.popQueue(context)
                             if (downloadInstance != null) {
                                 downloadInstance.startDownload()
-                                instances + downloadInstance
-                            } else {
-                                instances
+                                started.add(downloadInstance)
+                            }
+                        }
+                        if (started.isNotEmpty()) {
+                            _downloadInstances.update { instances ->
+                                instances + started
                             }
                         }
                     }

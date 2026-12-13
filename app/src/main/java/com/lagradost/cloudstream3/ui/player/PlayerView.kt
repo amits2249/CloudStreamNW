@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
+import android.graphics.Color
 import android.graphics.drawable.Animatable2
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.AnimatedVectorDrawable
@@ -55,6 +56,7 @@ import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.ui.player.live.LivePreviewTimeBar
+import com.lagradost.cloudstream3.ui.player.framegen.FrameGenAspectHelper
 import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.PHONE
 import com.lagradost.cloudstream3.ui.settings.Globals.TV
@@ -70,6 +72,11 @@ import com.lagradost.cloudstream3.utils.UIHelper.popCurrentPage
 import com.lagradost.cloudstream3.utils.UIHelper.showSystemUI
 import com.lagradost.cloudstream3.utils.UserPreferenceDelegate
 import com.lagradost.cloudstream3.utils.videoskip.VideoSkipStamp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.net.SocketTimeoutException
 
 /**
@@ -173,6 +180,7 @@ class PlayerView @JvmOverloads constructor(
     var hasPipModeSupport: Boolean = true
     var currentPlayerStatus: CSPlayerLoading = CSPlayerLoading.IsBuffering
     var mMediaSession: MediaSession? = null
+    private var frameGenAspectHelper: FrameGenAspectHelper? = null
     private var pipReceiver: BroadcastReceiver? = null
 
     /** Auto-hide */
@@ -288,6 +296,7 @@ class PlayerView @JvmOverloads constructor(
             // Preview bar
             val progressBar: PreviewTimeBar? = exoPlayerView?.findViewById(R.id.exo_progress)
             exoProgress = progressBar as? LivePreviewTimeBar
+            setupUnlimitedCacheBar(progressBar)
             val previewImageView: ImageView? = exoPlayerView?.findViewById(R.id.previewImageView)
             val previewFrameLayout: FrameLayout? =
                 exoPlayerView?.findViewById(R.id.previewFrameLayout)
@@ -487,14 +496,39 @@ class PlayerView @JvmOverloads constructor(
 
         mMediaSession?.release()
         mMediaSession = null
+        frameGenAspectHelper?.detach()
+        frameGenAspectHelper = null
         exoPlayerView?.player = null
 
         SubtitlesFragment.applyStyleEvent -= subStyleListener
 
         gestureHelper.release()
+        unlimitedCacheBarJob?.cancel()
+        unlimitedCacheBarJob = null
         autoHideHandler.removeCallbacksAndMessages(null)
 
         keepScreenOn(false)
+    }
+
+    private var unlimitedCacheBarJob: Job? = null
+
+    private fun setupUnlimitedCacheBar(progressBar: PreviewTimeBar?) {
+        unlimitedCacheBarJob?.cancel()
+        unlimitedCacheBarJob = null
+        val cacheBar: UnlimitedCacheBarView? = exoPlayerView?.findViewById(R.id.unlimited_cache_bar)
+        val isUnlimited = DataStoreHelper.unlimitedMode
+        cacheBar?.isVisible = isUnlimited
+        if (isUnlimited) {
+            // Hide the built-in white buffered indicator so the yellow IDM cache bar below takes over cleanly
+            progressBar?.setBufferedColor(Color.TRANSPARENT)
+            if (cacheBar != null) {
+                unlimitedCacheBarJob = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
+                    UnlimitedVideoCacheManager.progressFlow.collect { snap ->
+                        cacheBar.updateProgress(snap)
+                    }
+                }
+            }
+        }
     }
 
     fun onPictureInPictureModeChanged(
@@ -638,6 +672,8 @@ class PlayerView @JvmOverloads constructor(
     }
 
     private fun playerUpdated(player: Any?) {
+        frameGenAspectHelper?.detach()
+        frameGenAspectHelper = null
         if (player is ExoPlayer) {
             mMediaSession?.release()
             mMediaSession = MediaSession.Builder(context, player)
@@ -649,6 +685,9 @@ class PlayerView @JvmOverloads constructor(
             @Suppress("DEPRECATION")
             exoPlayerView?.setShowMultiWindowTimeBar(true)
             exoPlayerView?.player = player
+            exoPlayerView?.let { pv ->
+                frameGenAspectHelper = FrameGenAspectHelper(pv).also { it.attach(player) }
+            }
             exoPlayerView?.performClick()
         }
         callbacks?.playerUpdated(player)
@@ -752,6 +791,7 @@ class PlayerView @JvmOverloads constructor(
             PlayerResize.Zoom -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
         }
         exoPlayerView?.resizeMode = type
+        frameGenAspectHelper?.onResizeModeChanged()
         if (showToast) showToast(resize.nameRes, Toast.LENGTH_SHORT)
     }
 
